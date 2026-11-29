@@ -1,0 +1,365 @@
+# Run from the repository root. See README.md for optional smoke-run arguments.
+if (dir.exists("data/r-library")) .libPaths(c("data/r-library", .libPaths()))
+library(data.table)
+library(Matrix)
+setDTthreads(4)
+
+args <- commandArgs(trailingOnly = TRUE)
+if (length(args) && (length(args) != 5 || anyNA(suppressWarnings(as.integer(args[1:4]))))) {
+  stop("Usage: Rscript nonlinear_model/nonlinear_models.R [development_n test_n folds budget output_dir]")
+}
+run_sizes <- if (length(args)) as.integer(args[1:4]) else c(500000L, 500000L, 20L, 150L)
+development_n <- run_sizes[1]
+test_n <- run_sizes[2]
+k <- run_sizes[3]
+budget <- run_sizes[4]
+out <- if (length(args)) args[5] else "data/random_folds_500k"
+stopifnot(k >= 3L, development_n >= 50L * k, test_n >= 50L, budget >= 62L)
+dir.create(out, recursive = TRUE, showWarnings = FALSE)
+checkpoints <- file.path(out, "checkpoints")
+dir.create(checkpoints, showWarnings = FALSE)
+checkpoint <- function(name, calculate, compress = TRUE) {
+  path <- file.path(checkpoints, paste0(name, ".rds"))
+  if (file.exists(path)) return(readRDS(path))
+  value <- calculate()
+  temporary <- tempfile(tmpdir = checkpoints)
+  saveRDS(value, temporary, compress = compress)
+  if (!file.rename(temporary, path)) stop("Could not save checkpoint: ", path)
+  value
+}
+threads <- max(1L, min(6L, parallel::detectCores(logical = FALSE)))
+seed <- 487L
+thresholds <- c(5, 15, 30, 60, 90, 120)
+response <- "departure_delay_minutes"
+
+inventory <- fread("linear_model/candidate_variables.csv")
+candidates <- inventory[role == "candidate"][order(as.integer(id))]
+controls <- inventory[role == "required control"]
+stopifnot(nrow(candidates) == 61L, identical(controls$id, c("C1", "C2")))
+variable_names <- paste0("v", candidates$id)
+
+# Draw global row numbers across the full dataset. Partition boundaries are only
+# used to locate rows in the files, so months are sampled in proportion to size.
+paths <- sort(list.files("data/model_61/monthly", "[.]parquet$", full.names = TRUE))
+if (length(paths) != 36L) stop("Rebuild the 36 monthly files first. See data_prep/README.md.")
+run_config <- list(sizes = run_sizes, seed = seed, paths = paths,
+                   size = file.info(paths)$size, mtime = file.info(paths)$mtime,
+                   inventory = tools::md5sum("linear_model/candidate_variables.csv"))
+if (!identical(checkpoint("config", function() run_config), run_config)) {
+  stop("Inputs or run settings changed. Choose a fresh output directory.")
+}
+counts <- vapply(paths, function(path) arrow::ParquetFileReader$create(path)$num_rows, numeric(1))
+offsets <- c(0, cumsum(counts))
+set.seed(seed)
+row_ids <- sample.int(sum(counts), development_n + test_n)
+partitions <- findInterval(row_ids - 1L, offsets)
+columns <- c("flight_id", response, controls$variable, candidates$variable)
+flights <- checkpoint("sample", function() rbindlist(lapply(seq_along(paths), function(i) {
+  positions <- which(partitions == i)
+  if (!length(positions)) return(NULL)
+  month <- as.data.table(arrow::read_parquet(paths[i], col_select = tidyselect::all_of(columns)))
+  stopifnot(nrow(month) == counts[i])
+  month[row_ids[positions] - offsets[i]][, draw_position := positions]
+})), compress = FALSE)
+setorder(flights, draw_position)
+setnames(flights, c(controls$variable, candidates$variable), c("departure_minutes", "iso_week", variable_names))
+stopifnot(!anyDuplicated(flights$flight_id), all(is.finite(flights[[response]])),
+          all(is.finite(flights$departure_minutes)), all(is.finite(flights$iso_week)))
+
+# Fold 0 is the untouched test set. Each development flight gets one randomly
+# assigned fold, irrespective of its date, route, carrier, or delay.
+flights[, fold := c(sample(rep(seq_len(k), length.out = development_n)), rep(0L, test_n))]
+fwrite(flights[, .(flight_id, fold)], file.path(out, "flight_folds.csv"))
+message("Sampled ", nrow(flights), " flights from ", sum(counts),
+        ". Development: ", development_n, " in ", k, " random folds. Test: ", test_n, ".")
+development <- flights[fold != 0L]
+
+# Fit preprocessing on fitting rows only. Control variables are always present.
+# For the linear search, categorical dummy columns are added as a single group.
+encode <- function(data, fit_rows, vars) {
+  angle <- 2 * pi * (data$iso_week - 1) / (365.2425 / 7)
+  encoded <- list(hour = data$departure_minutes / 60, week_sin = sin(angle), week_cos = cos(angle))
+  groups <- setNames(vector("list", length(vars)), vars)
+  for (id in vars) {
+    name <- variable_names[id]
+    x <- data[[name]]
+    kind <- candidates$type[id]
+    if (grepl("categorical", kind, fixed = TRUE)) {
+      x <- as.character(x)
+      x[is.na(x) | x == ""] <- "__MISSING__"
+      counts <- sort(table(x[fit_rows]), decreasing = TRUE)
+      keep <- head(names(counts)[counts >= 25L], 50L)
+      if (length(keep) == length(counts) && length(keep) > 1L) keep <- head(keep, -1L)
+      x[!x %in% keep] <- "__OTHER__"
+      encoded[[name]] <- factor(x, levels = c("__OTHER__", keep))
+      groups[[as.character(id)]] <- name
+    } else {
+      x <- as.numeric(x)
+      missing <- !is.finite(x)
+      if (kind == "cyclic numeric") {
+        x[missing] <- NA_real_
+        radians <- x * pi / 180
+        center <- atan2(mean(sin(radians[fit_rows]), na.rm = TRUE),
+                        mean(cos(radians[fit_rows]), na.rm = TRUE))
+        if (!is.finite(center)) center <- 0
+        radians[missing] <- center
+        names <- paste0(name, c("_sin", "_cos"))
+        encoded[names] <- list(sin(radians), cos(radians))
+        groups[[as.character(id)]] <- names
+      } else {
+        center <- median(x[fit_rows & !missing])
+        if (!is.finite(center)) center <- 0
+        x[missing] <- center
+        encoded[[name]] <- x
+        groups[[as.character(id)]] <- name
+      }
+    }
+  }
+  list(x = as.data.table(encoded), groups = groups)
+}
+
+split_rows <- function(fold, validation, calibration = NULL) {
+  holdout <- fold == validation
+  if (is.null(calibration)) calibration <- min(setdiff(seq_len(k), validation))
+  calibrate <- fold == calibration
+  list(fit = !holdout & !calibrate, calibration = calibrate, holdout = holdout)
+}
+
+auc <- function(probability, event) {
+  positives <- as.numeric(sum(event))
+  pairs <- positives * sum(!event)
+  if (!pairs) return(NA_real_)
+  (sum(rank(probability)[event]) - positives * (positives + 1) / 2) / pairs
+}
+
+scores <- function(actual, estimate, probability) {
+  event <- actual >= 15
+  data.table(n = length(actual), pairs = as.numeric(sum(event)) * sum(!event),
+             AUC = auc(probability, event), Brier = mean((probability - event)^2),
+             MAE = mean(abs(actual - estimate)), MSE = mean((actual - estimate)^2))
+}
+
+# Build only the design columns needed for this search wave. Sparse indicator
+# columns are inexpensive to keep, and each fold is discarded before the next.
+linear_design <- function(encoded, fit) {
+  lapply(encoded$x, function(x) {
+    if (is.factor(x)) {
+      level <- as.integer(x) - 1L
+      i <- which(level > 0L)
+      sparseMatrix(i = i, j = level[i], x = 1, dims = c(length(x), nlevels(x) - 1L))
+    } else {
+      spread <- sd(x[fit])
+      if (!is.finite(spread) || spread == 0) spread <- 1
+      matrix((x - mean(x[fit])) / spread, ncol = 1L)
+    }
+  })
+}
+
+linear_scores <- function(design, columns, actual, rows) {
+  intercept <- matrix(1, nrow = length(actual), ncol = 1L)
+  parts <- design[columns]
+  if (any(vapply(parts, inherits, logical(1), "sparseMatrix"))) {
+    # Use sparse crossproducts for wide airport and airline indicator blocks.
+    x <- do.call(cbind, c(list(Matrix(intercept, sparse = TRUE)), parts))
+    train <- x[rows$fit, , drop = FALSE]
+    gram <- as.matrix(crossprod(train))
+    rhs <- as.numeric(crossprod(train, actual[rows$fit]))
+    coef <- lm.fit(gram, rhs, tol = 1e-8)$coefficients
+  } else {
+    x <- do.call(cbind, c(list(intercept), parts))
+    coef <- lm.fit(x[rows$fit, , drop = FALSE], actual[rows$fit])$coefficients
+  }
+  coef[is.na(coef)] <- 0
+  calibration <- as.numeric(x[rows$calibration, , drop = FALSE] %*% coef)
+  estimate <- as.numeric(x[rows$holdout, , drop = FALSE] %*% coef)
+  residuals <- sort(actual[rows$calibration] - calibration)
+  probability <- 1 - findInterval(15 - estimate, residuals, left.open = TRUE) / length(residuals)
+  scores(actual[rows$holdout], estimate, probability)
+}
+
+# This is the previous best-first strategy: evaluate controls and all single
+# candidates first, then expand the highest-AUC evaluated subset. The 150-model
+# budget counts distinct subsets. All subsets use the same 20 validation folds.
+best_first <- function() {
+  seen <- data.table()
+  subsets <- list()
+  expanded <- character()
+  key <- function(ids) if (length(ids)) paste(sort(ids), collapse = "-") else "controls"
+  evaluate <- function(wave) {
+    variables <- sort(unique(unlist(wave)))
+    fold_scores <- rbindlist(lapply(seq_len(k), function(fold) checkpoint(
+      sprintf("search_%03d_%02d", nrow(seen), fold), function() {
+      message("Subset search: ", length(wave), " candidates, fold ", fold, "/", k)
+      rows <- split_rows(development$fold, fold)
+      encoded <- encode(development, rows$fit, variables)
+      design <- linear_design(encoded, rows$fit)
+      rbindlist(lapply(seq_along(wave), function(i) {
+        columns <- c("hour", "week_sin", "week_cos", unlist(encoded$groups[as.character(wave[[i]])]))
+        cbind(data.table(candidate = i), linear_scores(design, columns, development[[response]], rows))
+      }))
+    })))
+    pooled <- fold_scores[, .(AUC = weighted.mean(AUC, pairs, na.rm = TRUE),
+                             Brier = weighted.mean(Brier, n), MAE = weighted.mean(MAE, n),
+                             RMSE = sqrt(weighted.mean(MSE, n))), by = candidate]
+    pooled[, c("subset", "inputs") := list(vapply(wave, key, ""), lengths(wave))]
+    seen <<- rbindlist(list(seen, pooled[, .(subset, inputs, AUC, Brier, MAE, RMSE)]))
+    subsets <<- c(subsets, setNames(wave, vapply(wave, key, "")))
+    fwrite(seen, file.path(out, "search_trace.csv"))
+  }
+  evaluate(c(list(integer()), as.list(seq_len(nrow(candidates)))))
+  singles <- as.integer(seen[inputs == 1L][order(-AUC, as.integer(subset)), subset])
+  while (nrow(seen) < budget) {
+    parent <- seen[!subset %in% expanded][order(-AUC, inputs)][1, subset]
+    if (is.na(parent)) break
+    expanded <- c(expanded, parent)
+    vars <- subsets[[parent]]
+    children <- lapply(setdiff(singles, vars), function(id) sort(c(vars, id)))
+    children <- children[!vapply(children, key, "") %in% seen$subset]
+    if (length(children)) evaluate(head(children, budget - nrow(seen)))
+  }
+  subsets[[seen[order(-AUC, inputs)][1, subset]]]
+}
+
+# Forecast delay with the empirical distribution of fitting flights in each
+# terminal leaf. During evaluation, cache the mean and requested tail masses
+# for each leaf to avoid allocating a full distribution for every held-out row.
+forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs) {
+  fitting <- as.data.frame(data[rows$fit])
+  holdout <- as.data.frame(data[rows$holdout])
+  y <- actual[rows$fit]
+  forest <- ranger::ranger(x = fitting, y = y, num.trees = trees,
+                           min.node.size = 2L * leaf, min.bucket = leaf,
+                           respect.unordered.factors = "order", num.threads = threads,
+                           seed = model_seed, oob.error = FALSE)
+  train_nodes <- predict(forest, fitting, type = "terminalNodes", num.threads = threads)$predictions
+  values <- cbind(y, outer(y, cutoffs, ">="))
+  leaf_stats <- lapply(seq_len(trees), function(t) {
+    node <- train_nodes[, t] + 1L
+    totals <- rowsum(values, node)
+    ids <- as.integer(rownames(totals))
+    means <- matrix(NA_real_, nrow = max(ids), ncol = ncol(values))
+    means[ids, ] <- totals / tabulate(node, nbins = max(ids))[ids]
+    means
+  })
+  rm(train_nodes)
+  result <- matrix(0, nrow = nrow(holdout), ncol = ncol(values))
+  batch_size <- 25000L
+  for (first in seq.int(1L, nrow(holdout), by = batch_size)) {
+    batch <- first:min(first + batch_size - 1L, nrow(holdout))
+    nodes <- predict(forest, holdout[batch, , drop = FALSE], type = "terminalNodes",
+                     num.threads = threads)$predictions
+    for (t in seq_len(trees)) {
+      result[batch, ] <- result[batch, , drop = FALSE] + leaf_stats[[t]][nodes[, t] + 1L, , drop = FALSE]
+    }
+  }
+  result / trees
+}
+
+spline_predict <- function(data, actual, rows, degrees, cutoffs) {
+  fit <- copy(data[rows$fit])
+  fit[, actual := actual[rows$fit]]
+  # Apply splines where there are enough distinct values to place knots.
+  # Keep categorical inputs, indicators, and cyclic controls as ordinary terms.
+  smooth <- names(fit)[vapply(fit, function(x) {
+    is.numeric(x) && uniqueN(x) > degrees + 1L
+  }, logical(1))]
+  smooth <- setdiff(smooth, c("actual", "week_sin", "week_cos",
+                             names(fit)[grepl("_(sin|cos)$", names(fit))]))
+  # A variable can have many distinct values but a large point mass. Use a
+  # linear term if empirical knot positions would coincide.
+  terms <- setdiff(names(fit), "actual")
+  for (name in smooth) {
+    x <- fit[[name]]
+    knots <- quantile(x, seq_len(degrees - 1L) / degrees, names = FALSE)
+    if (!anyDuplicated(c(min(x), knots, max(x)))) {
+      term <- paste0("splines::ns(", name, ", df = ", degrees, ")")
+      terms[terms == name] <- term
+    }
+  }
+  # A declared "other" level can be absent in fitting data. Encode the same
+  # levels explicitly in the numeric design so prediction never sees new levels.
+  predictors <- setdiff(names(data), c(smooth, "week_sin", "week_cos"))
+  categorical <- predictors[vapply(data[, ..predictors], is.factor, logical(1))]
+  for (name in categorical) {
+    terms <- setdiff(terms, name)
+    for (level in seq_len(nlevels(data[[name]]) - 1L) + 1L) {
+      terms <- c(terms, paste0("I(as.integer(", name, ") == ", level, ")"))
+    }
+  }
+  formula <- reformulate(terms, response = "actual")
+  model <- lm(formula, data = fit)
+  calibration <- suppressWarnings(predict(model, data[rows$calibration]))
+  residuals <- sort(actual[rows$calibration] - calibration)
+  estimate <- suppressWarnings(predict(model, data[rows$holdout]))
+  probabilities <- vapply(cutoffs, function(cutoff) {
+    1 - findInterval(cutoff - estimate, residuals, left.open = TRUE) / length(residuals)
+  }, numeric(length(estimate)))
+  cbind(estimate, probabilities)
+}
+
+selected <- best_first()
+selected_inputs <- candidates[as.integer(id) %in% selected, .(id, variable, type)]
+fwrite(selected_inputs, file.path(out, "selected_inputs.csv"))
+message("Selected: ", paste(selected_inputs$variable, collapse = "; "))
+
+models <- list(full_forest = seq_len(nrow(candidates)), selected_forest = selected, natural_splines = selected)
+grids <- list(full_forest = c(25L, 100L), selected_forest = c(25L, 100L), natural_splines = c(3L, 5L))
+predict_model <- function(model, encoded, actual, rows, setting, trees, model_seed, cutoffs) {
+  predictors <- c("hour", "week_sin", "week_cos", unlist(encoded$groups[as.character(models[[model]])]))
+  x <- encoded$x[, ..predictors]
+  if (model == "natural_splines") spline_predict(x, actual, rows, setting, cutoffs) else
+    forest_predict(x, actual, rows, setting, trees, model_seed, cutoffs)
+}
+
+tuning <- list()
+for (fold in seq_len(k)) {
+  message("Model tuning: fold ", fold, "/", k)
+  rows <- split_rows(development$fold, fold)
+  actual <- development[[response]]
+  encoded <- encode(development, rows$fit, models$full_forest)
+  tuning[[fold]] <- rbindlist(lapply(names(models), function(model) {
+    rbindlist(lapply(grids[[model]], function(setting) {
+      checkpoint(sprintf("tune_%s_%d_%02d", model, setting, fold), function() {
+        message("  ", model, " setting ", setting)
+        prediction <- predict_model(model, encoded, actual, rows, setting, 32L, seed + fold, 15)
+        cbind(data.table(fold = fold, model = model, setting = setting),
+              scores(actual[rows$holdout], prediction[, 1], prediction[, 2]))
+      })
+    }))
+  }))
+  fwrite(rbindlist(tuning), file.path(out, "tuning.csv"))
+}
+tuned <- rbindlist(tuning)[, .(AUC = weighted.mean(AUC, pairs, na.rm = TRUE)), by = .(model, setting)]
+winners <- tuned[order(-AUC, setting), .SD[1L], by = model]
+fwrite(winners, file.path(out, "model_settings.csv"))
+rm(development, encoded)
+gc()
+
+# Final fitting and calibration use development rows. Test outcomes enter only
+# this scoring step, after the subset and every hyperparameter have been chosen.
+rows <- split_rows(flights$fold, validation = 0L, calibration = 1L)
+encoded <- encode(flights, rows$fit, models$full_forest)
+actual <- flights[[response]]
+comparison <- list()
+threshold_scores <- list()
+for (model in names(models)) {
+  message("Final test: ", model)
+  setting <- winners$setting[match(model, winners$model)]
+  prediction <- checkpoint(paste0("test_", model), function() {
+    predict_model(model, encoded, actual, rows, setting, 64L, seed + k + 1L, thresholds)
+  })
+  stopifnot(all(is.finite(prediction)), all(prediction[, -1] >= 0), all(prediction[, -1] <= 1))
+  y <- actual[rows$holdout]
+  comparison[[model]] <- scores(y, prediction[, 1], prediction[, match(15, thresholds) + 1L])[
+    , .(model = model, n, AUC, Brier, MAE, RMSE = sqrt(MSE))]
+  threshold_scores[[model]] <- rbindlist(lapply(seq_along(thresholds), function(i) {
+    event <- y >= thresholds[i]
+    probability <- prediction[, i + 1L]
+    data.table(model = model, minutes = thresholds[i], n = length(y),
+               events = sum(event), AUC = auc(probability, event), Brier = mean((probability - event)^2))
+  }))
+}
+fwrite(rbindlist(comparison), file.path(out, "model_comparison.csv"))
+fwrite(rbindlist(threshold_scores), file.path(out, "threshold_scores.csv"))
+print(rbindlist(comparison))
+message("Results saved in ", out)

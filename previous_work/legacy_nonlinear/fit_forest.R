@@ -1,5 +1,5 @@
 # Predict the full distribution of signed departure delay with a regression forest.
-# Run from the repository root: Rscript nonlinear_model/fit_forest.R [rows_per_month]
+# Run from the repository root: Rscript previous_work/legacy_nonlinear/fit_forest.R [rows_per_month]
 # Outer folds evaluate the complete tuning procedure; all preprocessing and
 # leaf-size selection use only the outer training weeks.
 local_library = "data/r-library"
@@ -14,11 +14,11 @@ source("previous_work/analysis/delay_forest.R")
 args = commandArgs(trailingOnly = TRUE)
 rows_per_month = if (length(args)) as.integer(args[1]) else 500L
 if (is.na(rows_per_month) || rows_per_month < 100L) stop("Use at least 100 rows per month.")
-out = "nonlinear_model/results"
+out = "previous_work/legacy_nonlinear/results"
 dir.create(out, recursive = TRUE, showWarnings = FALSE)
 months = format(seq(as.Date("2023-01-01"), as.Date("2025-12-01"), by = "month"), "%Y-%m")
 paths = file.path("data/_archive/legacy/study-three-year", paste0("flights-", months, ".parquet"))
-if (!all(file.exists(paths))) stop("Missing prepared monthly partitions; see nonlinear_model/README.md.")
+if (!all(file.exists(paths))) stop("Missing prepared monthly partitions; see previous_work/README.md.")
 columns = c("flight_id", "flight_day", "Origin", "Reporting_Airline", "Distance", "minute_of_day",
             "departure_delay_minutes", "wind_speed_kt", "visibility_m")
 set.seed(487)
@@ -193,7 +193,7 @@ threshold_scores = rbindlist(lapply(c(5L, 15L, 30L, 60L, 90L, 120L), function(t)
              brier_skill = 1 - model_brier / baseline_brier)
 }))
 fwrite(threshold_scores, file.path(out, "threshold_scores.csv"))
-source("nonlinear_model/evaluate_thresholds.R")
+source("previous_work/legacy_nonlinear/evaluate_thresholds.R")
 reliability = oof[, .(n = .N, predicted = mean(p15), observed = mean(actual >= 15)),
                   by = .(bin = pmin(9L, floor(p15*10)))][order(bin)]
 fwrite(reliability, file.path(out, "calibration_15.csv"))
@@ -214,7 +214,7 @@ dist = data.table(delay_minutes = final$support, probability = as.numeric(mass[,
 fwrite(dist, file.path(out, "example_distribution.csv"))
 fwrite(profile[, .(flight_id, flight_day, Origin, Reporting_Airline, hour, Distance, wind_speed_kt, visibility_m)],
        file.path(out, "example_flight.csv"))
-source("nonlinear_model/predict_forest.R")
+source("previous_work/legacy_nonlinear/predict_forest.R")
 example = predict_final_forest(profile, threshold = 15)
 png(file.path(out, "example_density.png"), width = 900, height = 650, res = 120)
 plot_delay_density(example)

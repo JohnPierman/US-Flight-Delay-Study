@@ -1,43 +1,36 @@
-# Nonlinear delay-distribution model
+# Nonlinear flight delay models
 
-The final nonlinear model is a quantile regression forest for **signed departure delay in minutes**. It returns a probability distribution and the probability that a flight leaves at least any chosen number of minutes late. See the [analysis](analysis.md) for the held-out results and limitations.
-
-## Files
-
-- [fit_forest.R](fit_forest.R) prepares a reproducible monthly sample, assigns grouped folds, tunes and evaluates the forest, and refits the final model.
-- [predict_forest.R](predict_forest.R) provides a threshold probability and a smoothed display of the predicted density.
-- [evaluate_thresholds.R](evaluate_thresholds.R) calculates out-of-fold minute errors for flights grouped by actual delay, and AUC for each threshold.
-- [compare_course_models.R](compare_course_models.R) compares a pruned tree, natural splines, and the forest on the same held-out weeks; see the [error-measure discussion](results/course_model_notes.md).
-- [compare_selected_61.R](compare_selected_61.R) compares six course-taught nonlinear approaches using the newer best-first input subset against the 61-input forest; see the [results](selected_input_results/README.md).
-- [results](results/) contains the fitted forest, fold assignments, tuning and assessment tables, out-of-fold predictions, calibration plot, and an illustrative density. The density is smoothed for presentation; probabilities use the original discrete distribution.
-
-## Use the fitted model
-
-Open R or RStudio with the repository root as the working directory. Install `data.table`, `ranger`, and `Matrix` if needed. Supply a row for each flight: local `flight_day`, scheduled `minute_of_day` (e.g., 15:30 is 930), `Origin`, `Reporting_Airline`, `Distance` in miles, `wind_speed_kt`, and `visibility_m`. Set unavailable wind or visibility to `NA`. Weather must have been available by the one-hour cutoff.
-
-```r
-source("nonlinear_model/predict_forest.R")
-flight = data.frame(flight_day = as.Date("2024-06-01"), minute_of_day = 930,
-                    Origin = "ATL", Reporting_Airline = "DL", Distance = 800,
-                    wind_speed_kt = 8, visibility_m = 16000)
-prediction = predict_final_forest(flight, threshold = 30)
-prediction$probability_at_least  # P(delay >= 30 minutes)
-plot_delay_density(prediction)
-```
-
-This model is for retrospective study, not a verified live forecasting service. Flight schedules and weather availability have historical limitations. Unseen or rare airports and airlines map to an `OTHER` category.
-
-## Reproduce the fit
-
-The full dataset and prepared partitions are not part of a GitHub ZIP. Follow [data instructions](../data/README.md), then from the repository root create the 36 prepared partitions using the earlier R preparation:
-
-```r
-install.packages(c("arrow", "data.table", "tidyselect", "ranger", "Matrix"))
-```
+From the repository root, run:
 
 ```powershell
-Rscript previous_work/analysis/prepare_study.R data/full-rebuild/data data/full-rebuild/data/intermediate/weather data/_archive/legacy/study-three-year 2025
-Rscript nonlinear_model/fit_forest.R 500
+Rscript nonlinear_model/nonlinear_models.R
 ```
 
-The first command expects the pipeline's intermediate flight, airport, and weather files. The second samples up to 500 eligible flights per month (18,000 in the reported run), uses seed 487, and writes to `nonlinear_model/results`. Supplying a different sample size changes the model and results. For a fair linear comparison, reuse `flight_folds.csv`, the same flights, and the same response and preprocessing rules. The grouped folds measure retrospective performance across 2023–2025; they do not test a future year.
+Install `arrow`, `data.table`, `Matrix`, `ranger`, and `tidyselect` in R first. The script reads the monthly Parquet files created by the [data rebuild](../data_prep/README.md). It writes local CSVs under `data/random_folds_500k/`. The full run can take a long time. Run the same command again to resume an interrupted run.
+
+## What the script does
+
+1. Draws one million distinct flights uniformly from the full dataset. The first 500,000 go into development and the rest go into the final test. It assigns individual development flights to 20 random folds of 25,000.
+2. Starts the best-first linear search with the time controls and all 61 individual candidates. It expands the best subsets until it evaluates 150, ordered by validation AUC for a delay of at least 15 minutes. AUC is averaged across folds with weights equal to the number of event and non-event pairs. Each validation uses its own fold, a separate calibration fold, and fitting rows from the other 18 folds.
+3. Tunes the all-input forest, selected-input forest, and natural splines on the same folds. All three account for scheduled local departure hour and cyclic ISO week. Forests use the empirical delay distribution in terminal leaves. Splines use a fitted delay plus residuals estimated on the separate calibration fold.
+4. Fits the chosen models using development data, then scores them on the 500,000 test flights. It reports AUC and Brier score for delays of at least 5, 15, 30, 60, 90, and 120 minutes. MAE and RMSE measure errors in signed delay minutes.
+
+Start with `model_comparison.csv` and `selected_inputs.csv`. Use `threshold_scores.csv` for the other delay cutoffs, `search_trace.csv` for the evaluated subsets, and `tuning.csv` to inspect the model settings. The [input inventory](../linear_model/candidate_variables.csv) describes each candidate.
+
+Random folds measure performance on held-out flights drawn from the same years. Flights from the same day, airport, or aircraft rotation can occur in different folds. Historical predictor availability at the one-hour cutoff remains unverified.
+
+## Earlier benchmark
+
+The earlier run assessed 18,000 flights using grouped weeks. Its scores use a different validation design.
+
+| Model | AUC at 15 min | Brier score | MAE (min) |
+| --- | ---: | ---: | ---: |
+| Forest with all 61 inputs | **0.7930** | 0.13303 | 20.780 |
+| Forest with selected inputs | 0.7878 | **0.13266** | **20.772** |
+| Bagged trees | 0.7846 | 0.13322 | 20.783 |
+| Natural splines | 0.7764 | 0.16120 | 21.863 |
+| Boosted trees | 0.7733 | 0.16216 | 21.048 |
+| Nearest neighbours | 0.7631 | 0.16360 | 20.978 |
+| Single regression tree | 0.7611 | 0.16332 | 21.126 |
+
+[Earlier fold scores for the selected forest and spline](fold_scores.csv) and [best-first linear results](../linear_model/best_first_results/README.md) are available for reference.

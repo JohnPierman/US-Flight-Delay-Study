@@ -2,6 +2,8 @@
 
 This folder preserves the original project documentation and analysis. It describes exploratory heat and prior-aircraft studies, not the final distribution-model comparison. See the [current project guide](../README.md) first.
 
+The [earlier nonlinear analysis](legacy_nonlinear/analysis.md) contains the initial forest, threshold diagnostics, and supporting files. Run those R scripts from the repository root.
+
 Paths below were written before this material was moved. Run its R scripts from this folder so that `analysis/` paths resolve, and provide explicit input and output paths. Earlier generated study datasets are now in `../data/_archive/legacy/`; the current rebuild's downloaded and intermediate source files are in `../data/full-rebuild/data/`. See the [current data guide](../data/README.md) for the supported rebuild workflow. The explorer remains in `../docs`, and references below to `docs/` and links to the top-level README may need that relocation in mind.
 
 # STAT 4P87 U.S. flight delay study

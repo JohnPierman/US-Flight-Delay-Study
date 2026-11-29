@@ -2,7 +2,7 @@
 
 Start with **`flights_2023_2025_61_variables.csv`**, directly beside this README. It contains 20,420,136 eligible flights from 2023–2025, the 61 candidate variables, two controls, the delay outcome, and identifiers. The local file is about 7.62 GiB and is intentionally not included in GitHub downloads. It exceeds Excel's worksheet row limit, so use a data-analysis tool for the full file.
 
-The [model comparison](model_comparison.md) summarizes the subset search inputs and the performance of the models tested with them.
+The [model comparison](../nonlinear_model/README.md) summarizes the subset search inputs and the performance of the models tested with them.
 
 The other folders have specific purposes:
 

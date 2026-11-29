@@ -2,7 +2,7 @@
 # by the actual delay; the prediction remains the unconditional forest mean.
 if (dir.exists("data/r-library")) .libPaths(c(normalizePath("data/r-library"), .libPaths()))
 library(data.table)
-out = "nonlinear_model/results"
+out = "previous_work/legacy_nonlinear/results"
 oof = fread(file.path(out, "held_out_predictions.csv"))
 thresholds = c(5L, 15L, 30L, 60L, 90L, 120L)
 stopifnot(!anyDuplicated(oof$flight_id), all(oof$fold %in% 1:5))

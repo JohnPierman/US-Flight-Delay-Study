@@ -6,10 +6,10 @@ if (dir.exists("data/r-library")) .libPaths(c(normalizePath("data/r-library"), .
 library(data.table)
 library(arrow)
 setDTthreads(2)
-source("nonlinear_model/seasonality.R")
+source("previous_work/legacy_nonlinear/seasonality.R")
 out = "linear_model/subset_results"
 dir.create(out, recursive = TRUE, showWarnings = FALSE)
-manifest = fread("nonlinear_model/results/flight_folds.csv")
+manifest = fread("previous_work/legacy_nonlinear/results/flight_folds.csv")
 manifest[, flight_day := as.IDate(flight_day)]
 months = format(seq(as.Date("2023-01-01"), as.Date("2025-12-01"), by = "month"), "%Y-%m")
 cols = c("flight_id", "flight_day", "Origin", "Dest", "Reporting_Airline", "Distance", "minute_of_day",

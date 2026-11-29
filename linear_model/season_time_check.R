@@ -1,11 +1,11 @@
 # Matched, retrospective five-fold check of time and seasonal controls.
 # Run from the repository root after fitting the nonlinear model.
 library(splines)
-lines = readLines("nonlinear_model/fit_forest.R", warn = FALSE)
+lines = readLines("previous_work/legacy_nonlinear/fit_forest.R", warn = FALSE)
 stop_line = grep("^leaf_sizes =", lines)
 stopifnot(length(stop_line) == 1L)
 eval(parse(text = lines[seq_len(stop_line - 1L)]), envir = .GlobalEnv)
-forest = fread("nonlinear_model/results/held_out_predictions.csv")
+forest = fread("previous_work/legacy_nonlinear/results/held_out_predictions.csv")
 matched = forest[match(data$flight_id, forest$flight_id)]
 stopifnot(nrow(matched) == nrow(data), !anyNA(matched$flight_id),
           all(data$fold == matched$fold), all(data$departure_delay_minutes == matched$actual))

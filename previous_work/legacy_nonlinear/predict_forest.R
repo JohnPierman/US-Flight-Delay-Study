@@ -6,7 +6,7 @@ library(Matrix)
 source("previous_work/analysis/delay_forest.R")
 
 predict_final_forest = function(newdata, threshold = 15,
-                                model_path = "nonlinear_model/results/final_forest.rds") {
+                                model_path = "previous_work/legacy_nonlinear/results/final_forest.rds") {
   if (length(threshold) != 1L || !is.finite(threshold)) stop("Provide one finite threshold in minutes.")
   artifact = readRDS(model_path)
   d = copy(as.data.table(newdata))

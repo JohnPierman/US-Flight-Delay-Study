@@ -1,11 +1,11 @@
 # Exploratory matched point-prediction comparison. Run from repository root.
 # Load the forest script's common sample/fold/preprocessing definitions without
 # executing its fitting loop, so this comparison uses exactly the same flights.
-lines = readLines("nonlinear_model/fit_forest.R", warn = FALSE)
+lines = readLines("previous_work/legacy_nonlinear/fit_forest.R", warn = FALSE)
 stop_line = grep("^leaf_sizes =", lines)
 stopifnot(length(stop_line) == 1L)
 eval(parse(text = lines[seq_len(stop_line - 1L)]), envir = .GlobalEnv)
-forest = fread("nonlinear_model/results/held_out_predictions.csv")
+forest = fread("previous_work/legacy_nonlinear/results/held_out_predictions.csv")
 stopifnot(setequal(data$flight_id, forest$flight_id))
 rows = lapply(1:5, function(f) {
   train = data[fold != f]

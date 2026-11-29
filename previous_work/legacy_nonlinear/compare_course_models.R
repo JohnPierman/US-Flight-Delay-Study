@@ -1,12 +1,12 @@
 # Compare point predictions on the forest's exact sampled flights and folds.
-# From repository root: Rscript nonlinear_model/compare_course_models.R
+# From repository root: Rscript previous_work/legacy_nonlinear/compare_course_models.R
 library(rpart)
 library(splines)
-lines = readLines("nonlinear_model/fit_forest.R", warn = FALSE)
+lines = readLines("previous_work/legacy_nonlinear/fit_forest.R", warn = FALSE)
 stop_line = grep("^leaf_sizes =", lines)
 stopifnot(length(stop_line) == 1L)
 eval(parse(text = lines[seq_len(stop_line - 1L)]), envir = .GlobalEnv)
-forest = fread("nonlinear_model/results/held_out_predictions.csv")
+forest = fread("previous_work/legacy_nonlinear/results/held_out_predictions.csv")
 stopifnot(setequal(data$flight_id, forest$flight_id))
 matched = forest[match(data$flight_id, forest$flight_id)]
 stopifnot(all(data$fold == matched$fold), all(data$departure_delay_minutes == matched$actual))
@@ -75,7 +75,7 @@ fold_metrics = rbindlist(lapply(names, function(name) pred[, {
   e = get(name) - actual
   .(n = .N, MAE = mean(abs(e)), RMSE = sqrt(mean(e^2)))
 }, by = fold][, model := name]))
-fwrite(metrics, "nonlinear_model/results/course_model_comparison.csv")
-fwrite(fold_metrics, "nonlinear_model/results/course_model_folds.csv")
-fwrite(rbindlist(tuning), "nonlinear_model/results/tree_tuning.csv")
+fwrite(metrics, "previous_work/legacy_nonlinear/results/course_model_comparison.csv")
+fwrite(fold_metrics, "previous_work/legacy_nonlinear/results/course_model_folds.csv")
+fwrite(rbindlist(tuning), "previous_work/legacy_nonlinear/results/tree_tuning.csv")
 print(metrics)
