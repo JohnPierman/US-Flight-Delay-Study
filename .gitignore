@@ -5,6 +5,7 @@ __pycache__/
 data/*
 !data/README.md
 !data/model_comparison.md
+presentation/nonlinear_results/
 *.parquet
 reports/*.log
 reports/*.pid

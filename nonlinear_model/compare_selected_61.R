@@ -13,10 +13,12 @@ setDTthreads(2)
 source("previous_work/analysis/delay_forest.R")
 source("previous_work/analysis/study_inputs.R")
 inventory=fread("linear_model/candidate_variables.csv",colClasses=c(id="character"))
+benchmark_dir=Sys.getenv("STUDY_BEST_FIRST_DIR", "linear_model/best_first_results")
+requested_models=Sys.getenv("STUDY_MODELS", "")
 fields=inventory[id %in% c("C1","C2","18","21","22"), .(id,variable)]
 ids=c("C1","C2","18","21","22")
 fields=fields[match(ids,id)]
-manifest=fread("linear_model/best_first_results/flight_folds.csv")
+manifest=fread(file.path(benchmark_dir,"flight_folds.csv"))
 months=format(seq(as.Date("2023-01-01"),as.Date("2025-12-01"),by="month"),"%Y-%m")
 data=rbindlist(lapply(months,function(m) {
   file=file.path("data/model_61/monthly",paste0(m,".parquet"))
@@ -55,11 +57,11 @@ dir.create(result_dir, recursive=TRUE, showWarnings=FALSE)
 comparison_config=function() {
   paths=file.path("data/model_61/monthly",paste0(months,".parquet"))
   references=c("nonlinear_model/compare_selected_61.R","linear_model/candidate_variables.csv",
-               "linear_model/best_first_results/flight_folds.csv","linear_model/best_first_results/selected_by_fold.csv",
-               "linear_model/best_first_results/held_out_predictions.csv","linear_model/best_first_results/performance.csv",
+               file.path(benchmark_dir,"flight_folds.csv"),file.path(benchmark_dir,"selected_by_fold.csv"),
+               file.path(benchmark_dir,"held_out_predictions.csv"),file.path(benchmark_dir,"performance.csv"),
                "previous_work/analysis/delay_forest.R","previous_work/analysis/study_inputs.R")
   list(files=data.frame(path=paths,size=file.info(paths)$size,mtime=as.numeric(file.info(paths)$mtime)),
-       hashes=tools::md5sum(references),packages=vapply(c("ranger","gbm","FNN","data.table","arrow"),
+       hashes=tools::md5sum(references),models=requested_models,packages=vapply(c("ranger","gbm","FNN","data.table","arrow"),
                                     function(p) as.character(packageVersion(p)),character(1)))
 }
 config_path=file.path(result_dir,"run_config.rds")
@@ -69,9 +71,9 @@ if (file.exists(config_path)) {
 } else if (file.exists(file.path(result_dir,"outer_scores.csv"))) {
   stop("Existing scores have no run configuration; use a new STUDY_COMPARISON_DIR.")
 } else saveRDS(config,config_path)
-chosen = fread("linear_model/best_first_results/selected_by_fold.csv")
+chosen = fread(file.path(benchmark_dir,"selected_by_fold.csv"))
 for (f in 1:5) stopifnot(setequal(chosen[outer_fold==f, variable_id],c(18L,21L,22L)))
-original = fread("linear_model/best_first_results/held_out_predictions.csv")[model=="all_input_forest"]
+original = fread(file.path(benchmark_dir,"held_out_predictions.csv"))[model=="all_input_forest"]
 stopifnot(setequal(data$flight_id,original$flight_id))
 check = original[match(data$flight_id, original$flight_id)]
 stopifnot(all(data$fold==check$fold),all(data$departure_delay_minutes==check$actual))
@@ -81,6 +83,11 @@ plain_formula = reformulate(vars,response="departure_delay_minutes")
 make_spline_formula = function(df) as.formula(sprintf(
   "departure_delay_minutes ~ ns(ctrl_hour, df=%d) + ctrl_week_sin + ctrl_week_cos + ns(v18, df=%d) + v21 + ns(v22, df=%d)",df,df,df))
 model_names = c("natural_spline","regression_tree","boosted_trees","subset_forest","bagged_trees","nearest_neighbors")
+if (nzchar(requested_models)) {
+  selected_models=trimws(strsplit(requested_models,",",fixed=TRUE)[[1]])
+  if (any(!selected_models %in% model_names) || anyDuplicated(selected_models)) stop("Unknown or duplicate STUDY_MODELS value")
+  model_names=selected_models
+}
 grids = list(natural_spline=c(3,5),regression_tree=c(0.0005,0.002,0.01),
              boosted_trees=c(50,150,300),subset_forest=c(25,100),bagged_trees=c(25,100),
              nearest_neighbors=c(25,100,250))
@@ -192,7 +199,7 @@ scores=rbindlist(folds)
 summary=scores[, .(n=sum(n),RMSE=sqrt(sum(SSE)/sum(n)),MAE=sum(SAE)/sum(n),
                      Brier=sum(brier_sum)/sum(n),AUC=weighted.mean(auc,pairs,na.rm=TRUE),
                      CRPS=weighted.mean(CRPS,n)),by=model]
-baseline=fread("linear_model/best_first_results/performance.csv")[model %in% c("best_first_linear","all_input_forest")]
+baseline=fread(file.path(benchmark_dir,"performance.csv"))[model %in% c("best_first_linear","all_input_forest")]
 summary=rbindlist(list(summary,baseline),use.names=TRUE)
 fwrite(summary,file.path(result_dir,"model_comparison.csv"))
 writeLines(capture.output(sessionInfo()),file.path(result_dir,"r_session.txt"))
