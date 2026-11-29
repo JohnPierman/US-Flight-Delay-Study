@@ -1,13 +1,5 @@
 # Nonlinear flight delay models
 
-From the repository root, run:
-
-```powershell
-Rscript nonlinear_model/nonlinear_models.R
-```
-
-Install `arrow`, `data.table`, `Matrix`, `ranger`, and `tidyselect` in R first. The script reads the monthly Parquet files created by the [data rebuild](../data_prep/README.md). It writes local CSVs under `data/random_folds_500k/`. The full run can take a long time. Run the same command again to resume an interrupted run.
-
 ## Results on 500,000 test flights
 
 | Model | AUC at 15 min | Brier at 15 min | MAE (min) | RMSE (min) |
@@ -16,7 +8,7 @@ Install `arrow`, `data.table`, `Matrix`, `ranger`, and `tidyselect` in R first. 
 | Forest with selected inputs | 0.7899 | 0.13156 | 20.91 | 53.12 |
 | Natural splines | 0.7758 | 0.16104 | 22.08 | 53.64 |
 
-The full forest had the highest AUC and lowest Brier score at every tested threshold. Against the selected forest it gained 0.0112 AUC at 15 minutes and reduced average absolute delay error by 0.31 minutes. Both forests selected a minimum leaf size of 25. The spline selected five degrees of freedom.
+The full forest had the highest AUC and lowest Brier score at every tested threshold. Compared with splines, it improved 15-minute AUC by 2.54 percentage points and reduced MAE by 1.48 minutes (6.7%). Compared with the selected forest, it improved AUC by 1.12 percentage points and reduced MAE by 0.31 minutes. See the [scores for all six thresholds](results/threshold_scores.csv).
 
 ## What the script does
 
@@ -25,7 +17,7 @@ The full forest had the highest AUC and lowest Brier score at every tested thres
 3. Tunes the all-input forest, selected-input forest, and natural splines on the same folds. All three account for scheduled local departure hour and cyclic ISO week. Each forest tree grows on a 25% bootstrap of the fitting rows, then all fitting rows contribute to its leaf distributions. Tuning uses 16 trees and the final fit uses 64. Splines use a fitted delay plus residuals estimated on the separate calibration fold.
 4. Fits the chosen models using development data, then scores them on the 500,000 test flights. It reports AUC and Brier score for delays of at least 5, 15, 30, 60, 90, and 120 minutes. MAE and RMSE measure errors in signed delay minutes.
 
-Start with `model_comparison.csv` and `selected_inputs.csv`. Use `threshold_scores.csv` for the other delay cutoffs, `search_trace.csv` for the evaluated subsets, and `tuning.csv` to inspect the model settings. The [input inventory](../linear_model/candidate_variables.csv) describes each candidate.
+Both forests selected a minimum leaf size of 25. The spline selected five degrees of freedom.
 
 Random folds measure performance on held-out flights drawn from the same years. Flights from the same day, airport, or aircraft rotation can occur in different folds. Historical predictor availability at the one-hour cutoff remains unverified.
 
@@ -37,7 +29,7 @@ The highest validation AUC among the 150 subsets was **0.7730**. This selected t
 - Whether the previous aircraft arrival was known by the prediction cutoff
 - Scheduled aircraft turnaround time
 
-The best subset depends on the scoring rule. These are development-fold results from the linear subset search. IDs refer to the [input inventory](../linear_model/candidate_variables.csv).
+These are development-fold scores from the linear subset search. See the [full 150-subset trace](results/search_trace.csv) and the [input inventory](../linear_model/candidate_variables.csv) for the candidate IDs.
 
 | Metric | Best candidate IDs | Score |
 | --- | --- | ---: |
@@ -45,6 +37,16 @@ The best subset depends on the scoring rule. These are development-fold results 
 | Brier score | 35 | 0.15845 |
 | MAE | 18, 21, 34 | 21.684 min |
 | RMSE | 3, 18, 21 | 53.765 min |
+
+## Run the study
+
+Install the R packages `arrow`, `data.table`, `Matrix`, `ranger`, and `tidyselect`, and follow the [data rebuild guide](../data_prep/README.md). From the repository root, run:
+
+```powershell
+Rscript nonlinear_model/nonlinear_models.R
+```
+
+Results and checkpoints are written locally to `data/random_folds_500k/`. Run the same command to resume if interrupted.
 
 ## Earlier benchmark
 
