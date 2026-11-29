@@ -20,26 +20,26 @@ The smaller subsets came from separate [forward searches with fixed effects](../
 
 ## Model equations
 
-For each training split, estimate the following additive fixed effects jointly using its fitting flights. Here $h_i$ is the scheduled local hour and $w_i$ is ISO week of year.
+For each training split, estimate the additive fixed effects jointly using its fitting flights. Here $h_i$ is the scheduled local departure hour and $w_i$ is ISO week of year.
 
 $$
-Y_i = alpha + lambda_{h_i} + delta_{w_i} + R_i,
-qquad b_i = widehat{alpha} + widehat{lambda}_{h_i} + widehat{delta}_{w_i},
-qquad r_i = Y_i-b_i.
+Y_i = \alpha + \lambda_{h_i} + \delta_{w_i} + R_i,
+\qquad b_i = \widehat{\alpha} + \widehat{\lambda}_{h_i} + \widehat{\delta}_{w_i},
+\qquad r_i = Y_i-b_i.
 $$
 
-The nonlinear model learns the remaining delay $r_i$ using the candidate inputs. Its forecast is shifted back by $b_i$. Thus week and hour set the baseline and are held fixed during input selection.
+The nonlinear model learns the remaining delay $r_i$ using the candidate inputs. Its forecast is shifted back by $b_i$. Week and hour set the baseline and are included throughout input selection.
 
 ### Distribution forest
 
-Each of 64 regression trees is grown on a 25% bootstrap of the fitting flights, with a minimum terminal leaf size of 25. All fitting flights contribute residual delays to the leaf they reach. For a flight with inputs $x$, let $L_t(x)$ be its fitting-flight leaf in tree $t$.
+Each of 64 regression trees is grown on a 25% bootstrap of the fitting flights, with a minimum terminal leaf size of 25. All fitting flights contribute residual delays to the leaf they reach. For a flight with inputs $x$, let $L_t(x)$ be the fitting flights in its leaf in tree $t$.
 
 $$
-widehat P(Yge cmid x,h,w)=rac{1}{64}sum_{t=1}^{64}
-rac{sum_{jin L_t(x)}mathbf{1}{r_jge c-b(h,w)}}{|L_t(x)|},
-qquad
-widehat Y(x,h,w)=b(h,w)+rac{1}{64}sum_{t=1}^{64}
-rac{sum_{jin L_t(x)}r_j}{|L_t(x)|}.
+\widehat P(Y \ge c \mid x,h,w) = \frac{1}{64}\sum_{t=1}^{64}
+\frac{\sum_{j\in L_t(x)} \mathbf{1}\{r_j \ge c-b(h,w)\}}{|L_t(x)|},
+\qquad
+\widehat Y(x,h,w) = b(h,w) + \frac{1}{64}\sum_{t=1}^{64}
+\frac{\sum_{j\in L_t(x)} r_j}{|L_t(x)|}.
 $$
 
 ### Natural splines with calibrated residuals
@@ -47,16 +47,17 @@ $$
 The spline model fits remaining delay by ordinary least squares. Its natural cubic spline basis $B_j$ has five degrees of freedom for eligible numeric inputs; categorical inputs are indicator terms. If suitable distinct knots cannot be placed, the numeric term is linear.
 
 $$
-widehat m(x)=widehateta_0+z^mathsf{T}widehatgamma+
-sum_{jin S}B_j(x_j)^mathsf{T}widehateta_j,
-qquad widehat Y(x,h,w)=b(h,w)+widehat m(x).
+\widehat m(x) = \widehat{\beta}_0 + z^{\mathsf T}\widehat{\gamma} +
+\sum_{j\in S} B_j(x_j)^{\mathsf T}\widehat{\beta}_j,
+\qquad
+\widehat Y(x,h,w) = b(h,w) + \widehat m(x).
 $$
 
-On a separate calibration fold $C$, calculate $e_j=r_j-widehat m(x_j)$. Then
+On a separate calibration fold $C$, calculate $e_j = r_j-\widehat m(x_j)$. Then
 
 $$
-widehat P(Yge cmid x,h,w)=rac{1}{|C|}sum_{jin C}
-mathbf{1}{e_jge c-b(h,w)-widehat m(x)}.
+\widehat P(Y \ge c \mid x,h,w) = \frac{1}{|C|}\sum_{j\in C}
+\mathbf{1}\{e_j \ge c-b(h,w)-\widehat m(x)\}.
 $$
 
 Numeric missing values and categorical grouping are learned from fitting flights. The models use the existing leaf size and spline degrees of freedom; those settings were not newly tuned for this fixed-effects comparison.
