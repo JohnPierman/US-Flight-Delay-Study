@@ -265,11 +265,13 @@ forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs,
     list(sorted = sort(node * span + y), span = span, counts = counts,
          before = c(0, head(cumsum(counts), -1L)), lower = min(y) - 1, upper = max(y) + 1)
   })
-  if (is.null(plot_breaks)) {
+  if (is.null(plot_breaks) || !is.null(baseline)) {
     rm(train_nodes)
   } else {
     test_visits <- lapply(leaf_stats, function(stats) numeric(nrow(stats)))
   }
+  mixture_mass <- if (!is.null(plot_breaks) && !is.null(baseline)) numeric(length(plot_breaks) - 1L)
+  if (!is.null(mixture_mass)) set.seed(model_seed + 812L)
   result <- matrix(0, nrow = nrow(holdout), ncol = ncol(values))
   batch_size <- 25000L
   for (first in seq.int(1L, nrow(holdout), by = batch_size)) {
@@ -288,7 +290,13 @@ forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs,
         }
       }
       result[batch, ] <- result[batch, , drop = FALSE] + contribution
-      if (!is.null(plot_breaks)) {
+      if (!is.null(mixture_mass)) {
+        lookup <- leaf_residuals[[t]]
+        node <- nodes[, t] + 1L
+        index <- lookup$before[node] + floor(runif(length(node)) * lookup$counts[node]) + 1L
+        simulated <- lookup$sorted[index] - node * lookup$span + baseline[batch]
+        mixture_mass <- mixture_mass + binned_mass(simulated, plot_breaks, rep(1 / (trees * nrow(holdout)), length(batch)))
+      } else if (!is.null(plot_breaks)) {
         test_visits[[t]] <- test_visits[[t]] + tabulate(nodes[, t] + 1L, nbins = length(test_visits[[t]]))
       }
     }
@@ -296,6 +304,7 @@ forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs,
   prediction <- result / trees
   if (!is.null(baseline)) prediction[, 1L] <- prediction[, 1L] + baseline
   if (is.null(plot_breaks)) return(prediction)
+  if (!is.null(baseline)) return(list(prediction = prediction, mass = mixture_mass))
 
   # Pool the test distributions by counting test visits per leaf, then spread
   # each leaf's mass equally over the fitting flights that reached it.
@@ -525,28 +534,37 @@ binned_mass <- function(values, breaks, weights = rep(1 / length(values), length
 make_presentation <- function() {
   cutoffs <- c(0, 5, 15, 30, 60, 120)
   breaks <- -52:173
-  titles <- c("Forest / all 61 inputs", "Forest / six selected inputs", "Splines / four selected inputs")
+  titles <- c("Forest / all 61 inputs", "Forest / four selected inputs", "Splines / four selected inputs")
   model_ids <- c("full_forest", "selected_forest", "natural_splines")
-  forward_results <- fread("data/forward_selection_results.csv")[split == "test"]
+  forward_results <- fread("data/fixed_effects_results.csv")[split == "test"]
   chosen <- function(name) as.integer(strsplit(forward_results$candidate_ids[forward_results$model == name], "-", fixed = TRUE)[[1]])
   selections <- list(seq_len(nrow(candidates)), chosen("forest"), chosen("splines"))
   all_actual <- flights[[response]]
   actual <- all_actual[flights$fold == 0L]
   fits <- lapply(seq_along(model_ids), function(i) {
     message("Preparing curves and threshold forecasts: ", titles[i])
-    checkpoint(paste0("presentation_v1_", model_ids[i]), function() {
-      # Match the published all-input and forward-selection final fits.
-      rows <- if (i == 2L) list(fit = flights$fold != 0L, holdout = flights$fold == 0L) else
+    checkpoint(paste0("presentation_fixed_v1_", model_ids[i]), function() {
+      # Forests fit all development flights; splines retain a calibration fold.
+      rows <- if (i != 3L) list(fit = flights$fold != 0L, holdout = flights$fold == 0L) else
         split_rows(flights$fold, validation = 0L, calibration = 1L)
-      x <- encode(flights, rows$fit, sort(selections[[i]]))$x
+      encoded <- add_fixed_effects(encode(flights, rows$fit, sort(selections[[i]])), flights, rows$fit)
+      baseline <- attr(encoded, "baseline")
+      x <- encoded$x[, setdiff(names(encoded$x), c("hour_fe", "week_fe")), with = FALSE]
+      adjusted <- all_actual - baseline
       if (i == 3L) {
-        spline_predict(x, all_actual, rows, degrees = 5L, cutoffs = cutoffs, plot_breaks = breaks)
+        spline_predict(x, adjusted, rows, degrees = 5L, cutoffs = cutoffs, plot_breaks = breaks, baseline = baseline[rows$holdout])
       } else {
-        forest_predict(x, all_actual, rows, leaf = 25L, trees = final_trees, model_seed = seed + k + 1L,
-                       cutoffs = cutoffs, plot_breaks = breaks)
+        forest_predict(x, adjusted, rows, leaf = 25L, trees = final_trees, model_seed = seed + k + 1L,
+                       cutoffs = cutoffs, plot_breaks = breaks, baseline = baseline[rows$holdout])
       }
     })
   })
+  model_comparison <- rbindlist(lapply(seq_along(fits), function(i) {
+    prediction <- fits[[i]]$prediction
+    scored <- scores(actual, prediction[, 1L], prediction[, match(15, cutoffs) + 1L])
+    scored[, .(model = model_ids[i], n, AUC, Brier, MAE, RMSE = sqrt(MSE))]
+  }))
+  fwrite(model_comparison, "nonlinear_model/results/model_comparison.csv")
   results <- rbindlist(lapply(seq_along(fits), function(i) {
     prediction <- fits[[i]]$prediction
     stopifnot(nrow(prediction) == length(actual), all(is.finite(prediction)),

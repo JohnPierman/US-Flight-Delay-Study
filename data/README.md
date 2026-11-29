@@ -29,7 +29,7 @@ The forest selected prior arrival known by cutoff, scheduled aircraft turnaround
 
 The spline selected prior arrival known by cutoff, scheduled turnaround, earlier same-day cumulative origin delay, and reporting airline—the same four inputs as before. Logistic regression selected prior arrival known, same-day cumulative origin delay, airline, turnaround, origin weather code, destination airport, flight duration, and destination weather code. Destination airport replaced previous three-hour average origin delay in its earlier subset. See [all confirmed additions and test scores](fixed_effects_results.csv).
 
-Run `Rscript nonlinear_model/nonlinear_models.R --fixed-forward` to repeat all three searches, or append `forest`, `splines`, or `logistic` for one model. The current presentation comparison below still describes the previous model fits.
+Run `Rscript nonlinear_model/nonlinear_models.R --fixed-forward` to repeat all three searches, or append `forest`, `splines`, or `logistic` for one model. The [current nonlinear model results](../nonlinear_model/README.md) use these fixed effects.
 
 For the requested common-input comparison, both nonlinear models were also fitted with the previously confirmed six forest inputs and the fixed-effects baseline. On the same 500,000 test flights, the forest scored AUC 0.7913, Brier 0.13106, MAE 21.12 minutes and RMSE 52.87 minutes. The spline scored AUC 0.7762, Brier 0.16510, MAE 22.39 minutes and RMSE 53.54 minutes. These use the existing forest leaf size of 25, 64 trees, and five spline degrees of freedom; they are not newly tuned settings.
 
@@ -49,7 +49,7 @@ Inputs in the order each model added them:
 - **Forest:** prior arrival known by cutoff, scheduled turnaround, prior three-hour average origin delay, scheduled flight duration, airline, same-day cumulative origin delay.
 - **Natural splines:** prior arrival known by cutoff, same-day cumulative origin delay, scheduled turnaround, airline.
 
-The six-input forest was 0.29 AUC percentage points below the [61-input benchmark](../nonlinear_model/README.md#results-on-500000-test-flights) and had slightly lower Brier score and MAE on the same test flights. The best additional input at the stopping step gained less than 0.001 AUC in each search. See the [confirmed additions and final test scores](forward_selection_results.csv).
+In this earlier comparison, the six-input forest was 0.29 AUC percentage points below the 61-input forest and had slightly lower Brier score and MAE on the same test flights. The best additional input at the stopping step gained less than 0.001 AUC in each search. See the [confirmed additions and final test scores](forward_selection_results.csv).
 
 ### How the searches ran
 
