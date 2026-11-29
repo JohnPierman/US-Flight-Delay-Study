@@ -505,7 +505,7 @@ make_presentation <- function() {
                  delay_mae_minutes_actual_at_or_above = mean(abs(prediction[delayed, 1L] - actual[delayed])))
     }))
   }))
-  fwrite(results, "presentation/delay_thresholds.csv")
+  fwrite(results, "nonlinear_model/results/delay_thresholds.csv")
 
   # Apply the same three-minute Gaussian smoother to one-minute masses on
   # both curves. The display window is cropped without rescaling either curve.
@@ -518,7 +518,7 @@ make_presentation <- function() {
   top <- max(unlist(c(list(observed[visible]), lapply(predicted, function(y) y[visible])))) * 100
   colors <- c("#146C94", "#16776B", "#A35226")
   ink <- "#172C43"
-  png("presentation/delay_distributions.png", width = 1920, height = 840, res = 150, bg = "white")
+  png("nonlinear_model/results/delay_distributions.png", width = 1920, height = 840, res = 150, bg = "white")
   par(mfrow = c(1, 3), oma = c(2.2, 1.4, 4, 0.8), mar = c(4, 4.2, 3, 0.7),
       family = "sans", col.axis = ink, col.lab = ink, fg = ink)
   for (i in seq_along(fits)) {
@@ -544,7 +544,7 @@ make_presentation <- function() {
   mtext("500,000 held-out flights | Smoothed one-minute bins | Negative values indicate early departures",
         side = 3, line = 0.35, outer = TRUE, cex = 0.95, col = ink)
   invisible(dev.off())
-  message("Wrote presentation/delay_distributions.png and presentation/delay_thresholds.csv")
+  message("Wrote nonlinear_model/results/delay_distributions.png and nonlinear_model/results/delay_thresholds.csv")
 }
 
 if (presentation_mode) {
