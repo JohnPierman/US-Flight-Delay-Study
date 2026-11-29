@@ -31,6 +31,9 @@ threads <- max(1L, min(6L, parallel::detectCores(logical = FALSE)))
 seed <- 487L
 thresholds <- c(5, 15, 30, 60, 90, 120)
 response <- "departure_delay_minutes"
+bootstrap_fraction <- 0.25
+tuning_trees <- 16L
+final_trees <- 64L
 
 inventory <- fread("linear_model/candidate_variables.csv")
 candidates <- inventory[role == "candidate"][order(as.integer(id))]
@@ -230,7 +233,8 @@ forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs)
   forest <- ranger::ranger(x = fitting, y = y, num.trees = trees,
                            min.node.size = 2L * leaf, min.bucket = leaf,
                            respect.unordered.factors = "order", num.threads = threads,
-                           seed = model_seed, oob.error = FALSE)
+                           sample.fraction = bootstrap_fraction, seed = model_seed,
+                           oob.error = FALSE, verbose = FALSE)
   train_nodes <- predict(forest, fitting, type = "terminalNodes", num.threads = threads)$predictions
   values <- cbind(y, outer(y, cutoffs, ">="))
   leaf_stats <- lapply(seq_len(trees), function(t) {
@@ -319,9 +323,10 @@ for (fold in seq_len(k)) {
   encoded <- encode(development, rows$fit, models$full_forest)
   tuning[[fold]] <- rbindlist(lapply(names(models), function(model) {
     rbindlist(lapply(grids[[model]], function(setting) {
-      checkpoint(sprintf("tune_%s_%d_%02d", model, setting, fold), function() {
+      checkpoint(sprintf("tune_%s_%d_%02d_%d_%g", model, setting, fold,
+                         tuning_trees, bootstrap_fraction), function() {
         message("  ", model, " setting ", setting)
-        prediction <- predict_model(model, encoded, actual, rows, setting, 32L, seed + fold, 15)
+        prediction <- predict_model(model, encoded, actual, rows, setting, tuning_trees, seed + fold, 15)
         cbind(data.table(fold = fold, model = model, setting = setting),
               scores(actual[rows$holdout], prediction[, 1], prediction[, 2]))
       })
@@ -345,8 +350,8 @@ threshold_scores <- list()
 for (model in names(models)) {
   message("Final test: ", model)
   setting <- winners$setting[match(model, winners$model)]
-  prediction <- checkpoint(paste0("test_", model), function() {
-    predict_model(model, encoded, actual, rows, setting, 64L, seed + k + 1L, thresholds)
+  prediction <- checkpoint(sprintf("test_%s_%d_%d_%g", model, setting, final_trees, bootstrap_fraction), function() {
+    predict_model(model, encoded, actual, rows, setting, final_trees, seed + k + 1L, thresholds)
   })
   stopifnot(all(is.finite(prediction)), all(prediction[, -1] >= 0), all(prediction[, -1] <= 1))
   y <- actual[rows$holdout]
