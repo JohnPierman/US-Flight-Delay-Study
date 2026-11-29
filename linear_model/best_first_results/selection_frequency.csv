@@ -1,0 +1,4 @@
+variable_id,variable,folds_selected
+18,Earlier same-day cumulative origin departure delay,5
+21,Previous aircraft arrival known by cutoff,5
+22,Scheduled aircraft turnaround time,5

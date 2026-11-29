@@ -1,14 +1,14 @@
-# Data
+# Data folder
 
-The full 2023–2025 model-ready dataset is large and is **not included** in a GitHub ZIP download. It normally lives in `data/processed/history/flights_model_ready/` as partitioned Parquet files. Its records exclude cancelled flights and flights without a consistent departure-delay label. See the [data dictionary](../previous_work/reports/data_dictionary.md) and [data limitations](../previous_work/reports/model_readiness.md).
+Start with **`flights_2023_2025_61_variables.csv`**, directly beside this README. It contains 20,420,136 eligible flights from 2023–2025, the 61 candidate variables, two controls, the delay outcome, and identifiers. The local file is about 7.62 GiB and is intentionally not included in GitHub downloads. It exceeds Excel's worksheet row limit, so use a data-analysis tool for the full file.
 
-Jared's smaller, separate `model_data.rds` is included in [linear_model/jared](../linear_model/jared/README.md). It was prepared for his binary LASSO, so it is not yet the validated input dataset for the final distribution models.
+The [model comparison](model_comparison.md) summarizes the subset search inputs and the performance of the models tested with them.
 
-To rebuild the full dataset, install Python 3.11 or newer, open a terminal in the extracted repository folder, and run:
+The other folders have specific purposes:
 
-```powershell
-python -m pip install -e ./previous_work
-python previous_work/src/main.py --workspace .
-```
+- `model_61/` holds the same data as 36 smaller monthly Parquet files, plus a manifest and feature-coverage report. Current R model scripts read these monthly files.
+- `full-rebuild/` contains the downloaded source data, forecast-enriched intermediate data, and audit reports used to produce the CSV. Keep it if you want to rebuild the 61-variable files without downloading everything again.
+- `r-library/` contains this computer's local R packages. It is not part of a GitHub download.
+- `_archive/` holds earlier exploratory datasets, generated checks, and small smoke-test fixtures. They are preserved for reference; the current 61-variable models do not depend on them. Older exploratory scripts use `_archive/legacy/study-three-year/`.
 
-This downloads substantial flight and weather data, can take a long time, and needs internet access and disk space. It writes into this `data` folder and creates a `reports` folder for pipeline status. See the [earlier instructions](../previous_work/README.md) for details; run earlier R analysis commands from `previous_work` and supply paths to the data explicitly. Do not assume a downloaded ZIP contains the full dataset.
+To rebuild the complete data, follow the [rebuild instructions](../data_prep/README.md) and run `python data_prep/rebuild_all.py` from the repository root. This requires internet access, time, and disk space. The [input inventory](../linear_model/candidate_variables.csv) describes the variables and which ones the linear search selected. See the [data dictionary](../previous_work/reports/data_dictionary.md) for source definitions and limitations.

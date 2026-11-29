@@ -1,0 +1,21 @@
+outer_fold,metric,subset_id,groups,inner_score
+1,RMSE,177,wind+visibility+traffic,52.2624762961045
+1,MAE,49,wind+visibility,23.4929653372602
+1,Brier,1,(controls only),0.162017552957229
+1,AUC,181,airline+wind+visibility+traffic,0.639324937261494
+2,RMSE,49,wind+visibility,50.3318690912669
+2,MAE,53,airline+wind+visibility,23.1816527352983
+2,Brier,1,(controls only),0.160054439026481
+2,AUC,181,airline+wind+visibility+traffic,0.637375214903347
+3,RMSE,181,airline+wind+visibility+traffic,53.9127769029537
+3,MAE,189,airline+distance+wind+visibility+traffic,24.5721440564374
+3,Brier,1,(controls only),0.165535661896573
+3,AUC,189,airline+distance+wind+visibility+traffic,0.641503282891424
+4,RMSE,181,airline+wind+visibility+traffic,52.2599080899674
+4,MAE,181,airline+wind+visibility+traffic,22.770274303331
+4,Brier,49,wind+visibility,0.157355755682867
+4,AUC,113,wind+visibility+temperature,0.6339945220575
+5,RMSE,177,wind+visibility+traffic,50.3993480746021
+5,MAE,177,wind+visibility+traffic,23.848219046677
+5,Brier,17,wind,0.163489203695315
+5,AUC,181,airline+wind+visibility+traffic,0.637356320525096

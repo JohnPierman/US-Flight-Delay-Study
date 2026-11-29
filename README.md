@@ -11,13 +11,15 @@ Download the repository using GitHub's **Code → Download ZIP**, extract it, an
 3. [Nonlinear model](nonlinear_model/README.md): the planned forest and the existing exploratory code.
 4. [Presentation and write-up](presentation/README.md): proposal and the intended final deliverables.
 
-The final comparison still needs to be built and evaluated. Jared's included LASSO predicts the probability of a delay of at least 15 minutes; it is valuable prior work but does not produce the full delay distribution. The earlier continuous-delay models were exploratory and used different cohorts and inputs. Do not report their results as the final comparison.
+The current [61-variable best-first linear and forest comparison](linear_model/best_first_results/README.md) uses matched held-out weeks and includes cutoff-aware prior-delay candidates. Earlier [nonlinear analysis](nonlinear_model/analysis.md) used a smaller input set and remains exploratory. Jared's included LASSO predicts the probability of a delay of at least 15 minutes; it is valuable prior work but does not produce the full delay distribution.
+
+The complete local 2023–2025 CSV is `data/flights_2023_2025_61_variables.csv`. It contains 20,420,136 flights and is not tracked by Git. [Data rebuild instructions](data_prep/README.md) explain how to regenerate it. The file is too large for a normal Excel worksheet; use the monthly Parquet partitions or a suitable data tool.
 
 ## Agreed model direction
 
 Use signed departure delay in minutes as the response. Compare a linear regression with an empirically calibrated residual distribution against a quantile regression forest on the same flights, inputs, and grouped five-fold assignments over 2023–2025. Select and tune using training data only and evaluate on held-out weeks. These grouped results are **retrospective**; they are not a future-year test.
 
-Candidate input groups are scheduled departure time, season, origin airport, airline, distance, recent origin-airport delay, and origin wind and visibility. Treat missing weather consistently. Verify how recent delay was calculated and whether it was available at the cutoff before using it. Temperature is not planned as a main input; the earlier heat diagnostics found little incremental value. Decide the final specification after checking selection and predictive performance, not by treating this list as a measured ranking.
+The nonlinear model uses scheduled departure time, season, origin airport, airline, distance, and origin wind and visibility, with missing-weather indicators. Recent origin-airport delay was excluded because its construction and cutoff availability were not verifiable. Temperature is excluded; the earlier heat diagnostics found little incremental value. Use the same inputs and saved flight folds for the linear comparison. This list is not a measured importance ranking.
 
 For a threshold X, calculate P(delay ≥ X) from the predicted distribution. The forest gives discrete probability mass on observed delay values; a smoothed density can be drawn for presentation, but threshold probabilities should use the underlying distribution. The linear model requires a separately calibrated residual distribution; a fitted mean alone is not a probability density.
 

@@ -2,7 +2,7 @@
 
 This folder preserves the original project documentation and analysis. It describes exploratory heat and prior-aircraft studies, not the final distribution-model comparison. See the [current project guide](../README.md) first.
 
-Paths below were written before this material was moved. Run its R scripts from this folder so that `analysis/` paths resolve. The shared data folder is now `../data`, not `data`; provide explicit input and output paths. The Python pipeline can use the existing root data folder by running `python src/main.py --workspace ..` from here. The explorer remains in `../docs`, and references below to `docs/` and links to the top-level README may need that relocation in mind.
+Paths below were written before this material was moved. Run its R scripts from this folder so that `analysis/` paths resolve, and provide explicit input and output paths. Earlier generated study datasets are now in `../data/_archive/legacy/`; the current rebuild's downloaded and intermediate source files are in `../data/full-rebuild/data/`. See the [current data guide](../data/README.md) for the supported rebuild workflow. The explorer remains in `../docs`, and references below to `docs/` and links to the top-level README may need that relocation in mind.
 
 # STAT 4P87 U.S. flight delay study
 

@@ -1,0 +1,2 @@
+flight_id,flight_day,Origin,Reporting_Airline,hour,Distance,wind_speed_kt,visibility_m
+2023-01-00000325,2023-01-19,RDU,9E,20.3333333333333,427,15,16093.44

@@ -1,0 +1,5 @@
+metric,subset_id,groups,repeated_inner_score
+RMSE,177,wind+visibility+traffic,51.8650709891554
+MAE,181,airline+wind+visibility+traffic,23.5781271305726
+Brier,1,(controls only),0.161768415334944
+AUC,181,airline+wind+visibility+traffic,0.637726920415843

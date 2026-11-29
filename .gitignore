@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 data/*
 !data/README.md
+!data/model_comparison.md
 *.parquet
 reports/*.log
 reports/*.pid
