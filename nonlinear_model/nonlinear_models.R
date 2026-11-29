@@ -8,7 +8,8 @@ args <- commandArgs(trailingOnly = TRUE)
 presentation_mode <- identical(args, "--presentation")
 if (presentation_mode) args <- character()
 forward_models <- c("logistic", "forest", "splines")
-forward_mode <- length(args) > 0L && args[1L] == "--forward"
+fixed_effects <- length(args) > 0L && args[1L] == "--fixed-forward"
+forward_mode <- length(args) > 0L && args[1L] %in% c("--forward", "--fixed-forward")
 if (forward_mode) {
   args <- args[-1L]
   if (length(args) > 1L || any(!args %in% forward_models)) {
@@ -238,7 +239,7 @@ best_first <- function() {
 # Forecast delay with the empirical distribution of fitting flights in each
 # terminal leaf. During evaluation, cache the mean and requested tail masses
 # for each leaf to avoid allocating a full distribution for every held-out row.
-forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs, plot_breaks = NULL) {
+forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs, plot_breaks = NULL, baseline = NULL) {
   fitting <- as.data.frame(data[rows$fit])
   holdout <- as.data.frame(data[rows$holdout])
   y <- actual[rows$fit]
@@ -257,6 +258,13 @@ forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs,
     means[ids, ] <- totals / tabulate(node, nbins = max(ids))[ids]
     means
   })
+  leaf_residuals <- if (!is.null(baseline)) lapply(seq_len(trees), function(t) {
+    node <- train_nodes[, t] + 1L
+    span <- max(y) - min(y) + 4
+    counts <- tabulate(node)
+    list(sorted = sort(node * span + y), span = span, counts = counts,
+         before = c(0, head(cumsum(counts), -1L)), lower = min(y) - 1, upper = max(y) + 1)
+  })
   if (is.null(plot_breaks)) {
     rm(train_nodes)
   } else {
@@ -269,13 +277,24 @@ forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs,
     nodes <- predict(forest, holdout[batch, , drop = FALSE], type = "terminalNodes",
                      num.threads = threads)$predictions
     for (t in seq_len(trees)) {
-      result[batch, ] <- result[batch, , drop = FALSE] + leaf_stats[[t]][nodes[, t] + 1L, , drop = FALSE]
+      contribution <- leaf_stats[[t]][nodes[, t] + 1L, , drop = FALSE]
+      if (!is.null(baseline)) {
+        lookup <- leaf_residuals[[t]]
+        node <- nodes[, t] + 1L
+        for (j in seq_along(cutoffs)) {
+          query <- pmin(lookup$upper, pmax(lookup$lower, cutoffs[j] - baseline[batch]))
+          below <- findInterval(node * lookup$span + query, lookup$sorted, left.open = TRUE) - lookup$before[node]
+          contribution[, j + 1L] <- 1 - below / lookup$counts[node]
+        }
+      }
+      result[batch, ] <- result[batch, , drop = FALSE] + contribution
       if (!is.null(plot_breaks)) {
         test_visits[[t]] <- test_visits[[t]] + tabulate(nodes[, t] + 1L, nbins = length(test_visits[[t]]))
       }
     }
   }
   prediction <- result / trees
+  if (!is.null(baseline)) prediction[, 1L] <- prediction[, 1L] + baseline
   if (is.null(plot_breaks)) return(prediction)
 
   # Pool the test distributions by counting test visits per leaf, then spread
@@ -291,7 +310,7 @@ forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs,
   list(prediction = prediction, mass = binned_mass(y, plot_breaks, weights))
 }
 
-spline_predict <- function(data, actual, rows, degrees, cutoffs, plot_breaks = NULL) {
+spline_predict <- function(data, actual, rows, degrees, cutoffs, plot_breaks = NULL, baseline = NULL) {
   fit <- copy(data[rows$fit])
   fit[, actual := actual[rows$fit]]
   # Apply splines where there are enough distinct values to place knots.
@@ -322,11 +341,12 @@ spline_predict <- function(data, actual, rows, degrees, cutoffs, plot_breaks = N
       terms <- c(terms, paste0("I(as.integer(", name, ") == ", level, ")"))
     }
   }
-  formula <- reformulate(terms, response = "actual")
+  formula <- if (length(terms)) reformulate(terms, response = "actual") else actual ~ 1
   model <- lm(formula, data = fit)
   calibration <- suppressWarnings(predict(model, data[rows$calibration]))
   residuals <- sort(actual[rows$calibration] - calibration)
   estimate <- suppressWarnings(predict(model, data[rows$holdout]))
+  if (!is.null(baseline)) estimate <- estimate + baseline
   probabilities <- vapply(cutoffs, function(cutoff) {
     1 - findInterval(cutoff - estimate, residuals, left.open = TRUE) / length(residuals)
   }, numeric(length(estimate)))
@@ -342,8 +362,30 @@ spline_predict <- function(data, actual, rows, degrees, cutoffs, plot_breaks = N
 
 # One-step screens use two folds; shortlisted additions are validated on all
 # 20 folds. Training subsamples are fixed within each fold and stage.
+# Fit the additive week/hour baseline jointly using cell counts and means.
+# Weighted cell least squares equals least squares on all fitting flights.
+add_fixed_effects <- function(encoded, data, fitting) {
+  hour <- factor(pmin(23L, floor(data$departure_minutes / 60)), levels = 0:23)
+  week <- factor(data$iso_week, levels = 1:53)
+  cells <- data.table(hour, week, delay = data[[response]])[fitting,
+    .(delay = mean(delay), n = .N), by = .(hour, week)]
+  matrix <- model.matrix(~ hour + week, cells)
+  fitted <- lm.wfit(matrix, cells$delay, cells$n)
+  coefficients <- fitted$coefficients
+  coefficients[is.na(coefficients)] <- 0
+  # Avoid allocating a million-by-76 matrix for prediction.
+  hour_effect <- c(0, coefficients[2:24])
+  week_effect <- c(0, coefficients[25:76])
+  baseline <- coefficients[1L] + hour_effect[as.integer(hour)] + week_effect[as.integer(week)]
+  encoded$x[, c("hour", "week_sin", "week_cos") := NULL]
+  encoded$x[, hour_fe := hour]
+  encoded$x[, week_fe := week]
+  attr(encoded, "baseline") <- baseline
+  encoded
+}
+
 run_forward <- function(model) {
-  out <- file.path("data", "forward_selection", model)
+  out <- file.path("data", if (fixed_effects) "fixed_effects_selection" else "forward_selection", model)
   dir.create(out, recursive = TRUE, showWarnings = FALSE)
   checkpoint <- function(name, calculate) {
     path <- file.path(out, paste0(name, ".rds"))
@@ -359,22 +401,33 @@ run_forward <- function(model) {
   minimum_gain <- 0.001
 
   predict_probability <- function(encoded, design, ids, y, rows, trees, model_seed) {
-    columns <- c("hour", "week_sin", "week_cos", unlist(encoded$groups[as.character(sort(ids))]))
+    columns <- c(if (!fixed_effects) c("hour", "week_sin", "week_cos"),
+                 unlist(encoded$groups[as.character(sort(ids))]))
+    if (fixed_effects && model == "logistic") columns <- c("hour_fe", "week_fe", columns)
     x <- encoded$x[, ..columns]
+    if (!length(columns)) x <- data.table(constant = rep(0, length(y)))
     if (model == "logistic") {
       parts <- design[columns]
       parts[[1L]] <- Matrix(parts[[1L]], sparse = TRUE)
+      if (fixed_effects) parts <- c(parts, list(Matrix(0, nrow = length(y), ncol = 1L, sparse = TRUE)))
       matrix <- do.call(cbind, parts)
       fit <- glmnet::glmnet(matrix[rows$fit, , drop = FALSE], y[rows$fit] >= 15,
                            family = "binomial", alpha = 0, lambda = 0.001,
+                           penalty.factor = if (fixed_effects) c(
+                             rep(0, sum(vapply(parts[1:2], ncol, integer(1)))),
+                             rep(1, ncol(matrix) - sum(vapply(parts[1:2], ncol, integer(1))))) else rep(1, ncol(matrix)),
                            standardize = FALSE)
       p <- as.numeric(predict(fit, matrix[rows$holdout, , drop = FALSE], type = "response"))
       return(cbind(estimate = NA_real_, probability = p))
     }
+    baseline <- if (fixed_effects) attr(encoded, "baseline")
+    if (fixed_effects) y <- y - baseline
     if (model == "forest") {
-      forest_predict(x, y, rows, leaf = 25L, trees = trees, model_seed = model_seed, cutoffs = 15)
+      forest_predict(x, y, rows, leaf = 25L, trees = trees, model_seed = model_seed, cutoffs = 15,
+                     baseline = if (fixed_effects) baseline[rows$holdout])
     } else {
-      spline_predict(x, y, rows, degrees = 5L, cutoffs = 15)
+      spline_predict(x, y, rows, degrees = 5L, cutoffs = 15,
+                     baseline = if (fixed_effects) baseline[rows$holdout])
     }
   }
 
@@ -396,6 +449,7 @@ run_forward <- function(model) {
         subset <- c(fit, calibration, validation)
         local_rows <- split_rows(development$fold[subset], fold)
         encoded <- encode(development[subset], local_rows$fit, needed)
+        if (fixed_effects) encoded <- add_fixed_effects(encoded, development[subset], local_rows$fit)
         design <- if (model == "logistic") linear_design(encoded, local_rows$fit)
         event <- actual[validation] >= 15
         rbindlist(lapply(additions, function(input) {
@@ -439,6 +493,7 @@ run_forward <- function(model) {
     list(fit = flights$fold != 0L, holdout = flights$fold == 0L)
   result <- checkpoint("test", function() {
     encoded <- encode(flights, rows$fit, chosen)
+    if (fixed_effects) encoded <- add_fixed_effects(encoded, flights, rows$fit)
     design <- if (model == "logistic") linear_design(encoded, rows$fit)
     actual <- flights[[response]]
     prediction <- predict_probability(encoded, design, chosen, actual, rows, 64L, seed + k + 1L)

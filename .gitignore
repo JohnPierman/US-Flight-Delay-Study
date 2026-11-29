@@ -5,6 +5,7 @@ __pycache__/
 data/*
 !data/README.md
 !data/forward_selection_results.csv
+!data/fixed_effects_results.csv
 presentation/nonlinear_results/
 *.parquet
 reports/*.log

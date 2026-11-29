@@ -15,6 +15,26 @@ To rebuild the complete data, follow the [rebuild instructions](../data_prep/REA
 
 ## Forward selection
 
+### Search with week and hour fixed effects
+
+Each training split jointly estimates a separate intercept adjustment for ISO week and scheduled departure hour. For the forest and splines, this baseline is subtracted from delay before fitting and added back when scoring. Ridge logistic regression includes unpenalized week and hour indicator terms directly. Searches use the same randomly assigned development folds, screening and 0.001 AUC stopping rule described below. The 500,000 test flights are the same as before.
+
+| Model | Selected inputs | Validation AUC | Test AUC at 15 min | Test Brier | Test MAE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Forest | 4 | 0.7837 | 0.7888 | 0.13185 | 21.22 min |
+| Natural splines | 4 | 0.7742 | 0.7754 | 0.16423 | 22.43 min |
+| Ridge logistic regression | 8 | 0.7880 | 0.7884 | 0.13258 | — |
+
+The forest selected prior arrival known by cutoff, scheduled aircraft turnaround time, previous three-hour average origin departure delay, and reporting airline. Compared with the previous six-input forest, it did not select scheduled flight duration or earlier same-day cumulative origin delay.
+
+The spline selected prior arrival known by cutoff, scheduled turnaround, earlier same-day cumulative origin delay, and reporting airline—the same four inputs as before. Logistic regression selected prior arrival known, same-day cumulative origin delay, airline, turnaround, origin weather code, destination airport, flight duration, and destination weather code. Destination airport replaced previous three-hour average origin delay in its earlier subset. See [all confirmed additions and test scores](fixed_effects_results.csv).
+
+Run `Rscript nonlinear_model/nonlinear_models.R --fixed-forward` to repeat all three searches, or append `forest`, `splines`, or `logistic` for one model. The current presentation comparison below still describes the previous model fits.
+
+For the requested common-input comparison, both nonlinear models were also fitted with the previously confirmed six forest inputs and the fixed-effects baseline. On the same 500,000 test flights, the forest scored AUC 0.7913, Brier 0.13106, MAE 21.12 minutes and RMSE 52.87 minutes. The spline scored AUC 0.7762, Brier 0.16510, MAE 22.39 minutes and RMSE 53.54 minutes. These use the existing forest leaf size of 25, 64 trees, and five spline degrees of freedom; they are not newly tuned settings.
+
+### Previous forward selection
+
 The earlier best-first run had a 150-subset budget and no input-count cap. It scored one controls-only model, 61 single additions, 60 two-input combinations, and 28 three-input combinations before the budget ran out. Here, input counts exclude the always-included departure hour and cyclic ISO week. A categorical input counts as one variable even when it uses several coefficients.
 
 | Model | Selected inputs | Development AUC | Test AUC | Test Brier | Test MAE | Test RMSE |
