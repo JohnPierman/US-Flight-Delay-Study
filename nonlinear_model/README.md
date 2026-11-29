@@ -1,58 +1,39 @@
 # Nonlinear flight delay models
 
+The models use information intended to be available one hour before departure to predict the distribution of **signed departure delay in minutes**. A negative delay means the flight left early, zero means it left on time, and a positive delay means it left late. The distribution gives the chance of a flight leaving at least as many minutes late as a chosen cutoff.
+
 ## Results on 500,000 test flights
 
-| Model | AUC at 15 min | Brier at 15 min | MAE (min) | RMSE (min) |
-| --- | ---: | ---: | ---: | ---: |
-| Forest with all 61 inputs | **0.8012** | **0.12955** | **20.60** | **52.68** |
-| Forest with selected inputs | 0.7899 | 0.13156 | 20.91 | 53.12 |
-| Natural splines | 0.7758 | 0.16104 | 22.08 | 53.64 |
+These are the three models in the presentation figure and tables. Every row uses the same 500,000 test flights.
 
-The full forest had the highest AUC and lowest Brier score at every tested threshold. Compared with splines, it improved 15-minute AUC by 2.54 percentage points and reduced MAE by 1.48 minutes (6.7%). Compared with the selected forest, it improved AUC by 1.12 percentage points and reduced MAE by 0.31 minutes. See the [scores for all six thresholds](results/threshold_scores.csv).
+| Model | Inputs | AUC at 15 min | Brier at 15 min | Overall MAE (min) | Overall RMSE (min) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Forest with all inputs | 61 | **0.8012** | 0.12955 | 20.60 | **52.68** |
+| Forest with six selected inputs | 6 | 0.7983 | **0.12894** | **20.54** | 52.69 |
+| Natural splines with four selected inputs | 4 | 0.7781 | 0.16064 | 22.11 | 53.57 |
 
-## What the script does
+AUC measures how well a model ranks flights that leave at least 15 minutes late. Brier is the mean squared error of that probability forecast. Overall MAE and RMSE measure errors in predicted delay minutes across all test flights. The six-input forest was within 0.29 AUC percentage points of the 61-input forest and had similar errors in minutes.
 
-1. Draws one million distinct flights uniformly from the full dataset. The first 500,000 go into development and the rest go into the final test. It assigns individual development flights to 20 random folds of 25,000.
-2. Starts the best-first linear search with the time controls and all 61 individual candidates. It expands the best subsets until it evaluates 150, ordered by validation AUC for a delay of at least 15 minutes. AUC is averaged across folds with weights equal to the number of event and non-event pairs. Each validation uses its own fold, a separate calibration fold, and fitting rows from the other 18 folds.
-3. Tunes the all-input forest, selected-input forest, and natural splines on the same folds. All three account for scheduled local departure hour and cyclic ISO week. Each forest tree grows on a 25% bootstrap of the fitting rows, then all fitting rows contribute to its leaf distributions. Tuning uses 16 trees and the final fit uses 64. Splines use a fitted delay plus residuals estimated on the separate calibration fold.
-4. Fits the chosen models using development data, then scores them on the 500,000 test flights. It reports AUC and Brier score for delays of at least 5, 15, 30, 60, 90, and 120 minutes. MAE and RMSE measure errors in signed delay minutes.
+## Model inputs
 
-Both forests selected a minimum leaf size of 25. The spline selected five degrees of freedom.
+All three models include scheduled local departure hour and cyclic ISO week as controls. The counts in the table exclude those controls. The all-input forest uses the 61 variables in the [input inventory](../linear_model/candidate_variables.csv). The smaller forest and spline each use the variables chosen by their own [forward-selection search](../data/README.md#forward-selection).
 
-Random folds measure performance on held-out flights drawn from the same years. Flights from the same day, airport, or aircraft rotation can occur in different folds. Historical predictor availability at the one-hour cutoff remains unverified.
+| Input | Six-input forest | Four-input splines |
+| --- | :---: | :---: |
+| Reporting airline | Yes | Yes |
+| Earlier same-day cumulative departure delay at the origin airport | Yes | Yes |
+| Whether the previous aircraft arrival was known at the prediction cutoff | Yes | Yes |
+| Scheduled aircraft turnaround time | Yes | Yes |
+| Average departure delay at the origin airport over the previous three hours | Yes | |
+| Scheduled flight duration | Yes | |
 
-## Selected inputs
+## How the models were evaluated
 
-The highest validation AUC among the 150 subsets was **0.7730**. This selected the same three inputs as the earlier run:
-
-- Earlier same-day cumulative origin departure delay
-- Whether the previous aircraft arrival was known by the prediction cutoff
-- Scheduled aircraft turnaround time
-
-These are development-fold scores from the linear subset search. See the [full 150-subset trace](results/search_trace.csv) and the [input inventory](../linear_model/candidate_variables.csv) for the candidate IDs.
-
-| Metric | Best candidate IDs | Score |
-| --- | --- | ---: |
-| AUC at 15 min | 18, 21, 22 | 0.7730 |
-| Brier score | 35 | 0.15845 |
-| MAE | 18, 21, 34 | 21.684 min |
-| RMSE | 3, 18, 21 | 53.765 min |
-
-## Run the study
-
-Install the R packages `arrow`, `data.table`, `Matrix`, `ranger`, and `tidyselect`, and follow the [data rebuild guide](../data_prep/README.md). From the repository root, run:
-
-```powershell
-Rscript nonlinear_model/nonlinear_models.R
-```
-
-Results and checkpoints are written locally to `data/random_folds_500k/`. Run the same command to resume if interrupted.
-
-See the [forward-selection comparison](../data/README.md#forward-selection) for model-specific subsets and the `--forward` option.
+One million distinct flights were randomly sampled from 2023–2025. Half were assigned to 20 random development folds for input selection and tuning. The other half were held out for the reported test scores. Folds were assigned by flight, so flights from the same week or aircraft rotation could be in different folds. The results describe performance within these years, and historical availability of some inputs at the cutoff remains unverified.
 
 ## Model equations
 
-Let $Y$ be signed departure delay in minutes, and let $x$ contain the flight inputs measured at the prediction cutoff. Positive $Y$ is late. All models include scheduled local departure hour and the sine and cosine of $2\pi(w-1)/(365.2425/7)$, where $w$ is ISO week. Missing numeric values are filled using fitting rows, and rare categorical levels are grouped using fitting-row counts. The [Data guide](../data/README.md#forward-selection) lists the six forest inputs and four spline inputs in the presentation.
+Let $Y$ be signed departure delay in minutes and $x$ the encoded flight inputs. The seasonal controls are the sine and cosine of $2\pi(w-1)/(365.2425/7)$, where $w$ is ISO week. Imputation and grouping of rare categorical levels use fitting rows.
 
 ### Distribution forest
 
@@ -83,8 +64,6 @@ $$
 \widehat P(Y\ge c\mid x)=\frac{1}{|C|}\sum_{j\in C}
 \mathbf{1}\{r_j\ge c-\widehat m(x)\}.
 $$
-
-The figure averages each model's bin masses across the same 500,000 test flights and overlays the observed delay distribution. Both curves use the same three-minute Gaussian smoother for display. The threshold table uses the original tail probabilities. See the [presentation results](#presentation-results).
 
 ## Presentation results
 
@@ -129,20 +108,16 @@ The 0-minute cutoff includes on-time departures. At 15 minutes, both forests for
 | 60 min | 6.7% | 7.4% | 12.5 pp | 116.1 min |
 | 120 min | 2.5% | 3.0% | 5.3 pp | 206.8 min |
 
-See the [model equations](#model-equations) and [threshold results CSV](results/delay_thresholds.csv). To regenerate the figure and table, run `Rscript nonlinear_model/nonlinear_models.R --presentation` from the repository root after setting up the [local data and R packages](#run-the-study).
+The [threshold results CSV](results/delay_thresholds.csv) includes unrounded values and the number of observed delays at each cutoff.
 
-## Earlier benchmark
+## Run the study
 
-The earlier run assessed 18,000 flights using grouped weeks. Its scores use a different validation design.
+Install the R packages `arrow`, `data.table`, `Matrix`, `ranger`, and `tidyselect`, then follow the [data rebuild guide](../data_prep/README.md). From the repository root, run:
 
-| Model | AUC at 15 min | Brier score | MAE (min) |
-| --- | ---: | ---: | ---: |
-| Forest with all 61 inputs | **0.7930** | 0.13303 | 20.780 |
-| Forest with selected inputs | 0.7878 | **0.13266** | **20.772** |
-| Bagged trees | 0.7846 | 0.13322 | 20.783 |
-| Natural splines | 0.7764 | 0.16120 | 21.863 |
-| Boosted trees | 0.7733 | 0.16216 | 21.048 |
-| Nearest neighbours | 0.7631 | 0.16360 | 20.978 |
-| Single regression tree | 0.7611 | 0.16332 | 21.126 |
+```powershell
+Rscript nonlinear_model/nonlinear_models.R --presentation
+```
 
-[Earlier fold scores for the selected forest and spline](../previous_work/legacy_nonlinear/selected_18k_fold_scores.csv) and [best-first linear results](../linear_model/best_first_results/README.md) are available for reference.
+This generates the [distribution figure](results/delay_distributions.png) and [threshold CSV](results/delay_thresholds.csv) in this folder. Run the same command again to resume from local checkpoints.
+
+To repeat input selection, use `--forward forest` or `--forward splines`. The command without a flag reproduces the earlier three-input best-first comparison. Its [150-subset trace](results/search_trace.csv) and [threshold scores](results/threshold_scores.csv) are retained as reference files.
