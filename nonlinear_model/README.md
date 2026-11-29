@@ -33,7 +33,12 @@ One million distinct flights were randomly sampled from 2023–2025. Half were a
 
 ## Model equations
 
-Let $Y$ be signed departure delay in minutes and $x$ the encoded flight inputs. The seasonal controls are the sine and cosine of $2\pi(w-1)/(365.2425/7)$, where $w$ is ISO week. Imputation and grouping of rare categorical levels use fitting rows.
+Let $Y$ be signed departure delay in minutes and $x$ the encoded flight inputs. The time controls are included in every model and stay in the model during input selection.
+
+- **Time of day:** Convert scheduled local departure time to hours since midnight, including fractions of an hour. The forest can split on this value. The spline model uses a natural cubic spline of departure hour, so its effect can vary smoothly over the day.
+- **Week of year:** Encode ISO week $w$ as the sine and cosine of $2\pi(w-1)/(365.2425/7)$, so the last and first weeks of the year are close together. The forest can split on either column. The spline model includes both columns as ordinary additive terms in $z$.
+
+Imputation and grouping of rare categorical levels use fitting rows.
 
 ### Distribution forest
 
