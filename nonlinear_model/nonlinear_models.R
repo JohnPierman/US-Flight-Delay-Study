@@ -5,6 +5,16 @@ library(Matrix)
 setDTthreads(4)
 
 args <- commandArgs(trailingOnly = TRUE)
+forward_models <- c("logistic", "forest", "splines")
+forward_mode <- length(args) > 0L && args[1L] == "--forward"
+if (forward_mode) {
+  args <- args[-1L]
+  if (length(args) > 1L || any(!args %in% forward_models)) {
+    stop("Usage: Rscript nonlinear_model/nonlinear_models.R --forward [logistic|forest|splines]")
+  }
+  if (length(args)) forward_models <- args
+  args <- character()
+}
 if (length(args) && (length(args) != 5 || anyNA(suppressWarnings(as.integer(args[1:4]))))) {
   stop("Usage: Rscript nonlinear_model/nonlinear_models.R [development_n test_n folds budget output_dir]")
 }
@@ -72,7 +82,7 @@ stopifnot(!anyDuplicated(flights$flight_id), all(is.finite(flights[[response]]))
 # Fold 0 is the untouched test set. Each development flight gets one randomly
 # assigned fold, irrespective of its date, route, carrier, or delay.
 flights[, fold := c(sample(rep(seq_len(k), length.out = development_n)), rep(0L, test_n))]
-fwrite(flights[, .(flight_id, fold)], file.path(out, "flight_folds.csv"))
+if (!forward_mode) fwrite(flights[, .(flight_id, fold)], file.path(out, "flight_folds.csv"))
 message("Sampled ", nrow(flights), " flights from ", sum(counts),
         ". Development: ", development_n, " in ", k, " random folds. Test: ", test_n, ".")
 development <- flights[fold != 0L]
@@ -299,6 +309,122 @@ spline_predict <- function(data, actual, rows, degrees, cutoffs) {
     1 - findInterval(cutoff - estimate, residuals, left.open = TRUE) / length(residuals)
   }, numeric(length(estimate)))
   cbind(estimate, probabilities)
+}
+
+# One-step screens use two folds; shortlisted additions are validated on all
+# 20 folds. Training subsamples are fixed within each fold and stage.
+run_forward <- function(model) {
+  out <- file.path("data", "forward_selection", model)
+  dir.create(out, recursive = TRUE, showWarnings = FALSE)
+  checkpoint <- function(name, calculate) {
+    path <- file.path(out, paste0(name, ".rds"))
+    if (file.exists(path)) return(readRDS(path))
+    result <- calculate()
+    temporary <- tempfile(tmpdir = out)
+    saveRDS(result, temporary)
+    if (!file.rename(temporary, path)) stop("Could not save forward checkpoint: ", path)
+    result
+  }
+  actual <- development[[response]]
+  all_ids <- seq_len(nrow(candidates))
+  minimum_gain <- 0.001
+
+  predict_probability <- function(encoded, design, ids, y, rows, trees, model_seed) {
+    columns <- c("hour", "week_sin", "week_cos", unlist(encoded$groups[as.character(sort(ids))]))
+    x <- encoded$x[, ..columns]
+    if (model == "logistic") {
+      parts <- design[columns]
+      parts[[1L]] <- Matrix(parts[[1L]], sparse = TRUE)
+      matrix <- do.call(cbind, parts)
+      fit <- glmnet::glmnet(matrix[rows$fit, , drop = FALSE], y[rows$fit] >= 15,
+                           family = "binomial", alpha = 0, lambda = 0.001,
+                           standardize = FALSE)
+      p <- as.numeric(predict(fit, matrix[rows$holdout, , drop = FALSE], type = "response"))
+      return(cbind(estimate = NA_real_, probability = p))
+    }
+    if (model == "forest") {
+      forest_predict(x, y, rows, leaf = 25L, trees = trees, model_seed = model_seed, cutoffs = 15)
+    } else {
+      spline_predict(x, y, rows, degrees = 5L, cutoffs = 15)
+    }
+  }
+
+  evaluate <- function(stage, step, current, additions) {
+    screening <- stage == "screen"
+    validation_folds <- if (screening) c(2L, 3L) else seq_len(k)
+    needed <- sort(unique(c(current, additions[additions != 0L])))
+    by_fold <- lapply(validation_folds, function(fold) checkpoint(
+      sprintf("%02d_%s_%02d", step, stage, fold), function() {
+        rows <- split_rows(development$fold, fold)
+        set.seed(10000L + fold)
+        draw <- function(allowed, n) {
+          ids <- which(allowed)
+          sort(ids[sample.int(length(ids), min(n, length(ids)))])
+        }
+        fit <- draw(rows$fit, if (screening) 12000L else 50000L)
+        calibration <- draw(rows$calibration, if (screening) 5000L else 10000L)
+        validation <- draw(rows$holdout, if (screening) 6000L else Inf)
+        subset <- c(fit, calibration, validation)
+        local_rows <- split_rows(development$fold[subset], fold)
+        encoded <- encode(development[subset], local_rows$fit, needed)
+        design <- if (model == "logistic") linear_design(encoded, local_rows$fit)
+        event <- actual[validation] >= 15
+        rbindlist(lapply(additions, function(input) {
+          ids <- c(current, if (input != 0L) input)
+          prediction <- predict_probability(encoded, design, ids, actual[subset], local_rows,
+                                            if (screening) 8L else 16L, seed + fold)
+          probability <- prediction[, 2L]
+          data.table(input = input, auc = auc(probability, event),
+                     pairs = as.numeric(sum(event)) * sum(!event),
+                     n = length(event), brier = mean((probability - event)^2))
+        }))
+      }))
+    rbindlist(by_fold)[, .(AUC = weighted.mean(auc, pairs, na.rm = TRUE),
+                           Brier = weighted.mean(brier, n), n = sum(n)), by = input][order(-AUC, input)]
+  }
+
+  chosen <- integer()
+  history <- list()
+  current_auc <- evaluate("confirm", 0L, chosen, 0L)$AUC
+  for (step in seq_along(all_ids)) {
+    message(model, " forward step ", step, " (", length(chosen), " inputs), screening")
+    screening <- evaluate("screen", step, chosen, setdiff(all_ids, chosen))
+    finalists <- head(screening$input, 3L)
+    message(model, " confirming inputs ", paste(finalists, collapse = ", "))
+    confirmed <- evaluate("confirm", step, chosen, finalists)
+    accepted <- confirmed$AUC[1L] - current_auc >= minimum_gain
+    confirmed[, `:=`(step = step, previous = if (length(chosen)) paste(chosen, collapse = "-") else "controls",
+                     gain = AUC - current_auc, accepted = accepted & seq_len(.N) == 1L)]
+    history[[step]] <- confirmed
+    fwrite(rbindlist(history), file.path(out, "forward_trace.csv"))
+    message(model, " best addition ", confirmed$input[1L], " AUC ", round(confirmed$AUC[1L], 5),
+            if (accepted) " accepted" else " below improvement threshold")
+    if (!accepted) break
+    chosen <- c(chosen, confirmed$input[1L])
+    current_auc <- confirmed$AUC[1L]
+  }
+
+  # Fit selected inputs on development data, retaining one calibration fold
+  # for splines. Score the same test flights used in the earlier comparison.
+  rows <- if (model == "splines") split_rows(flights$fold, 0L, 1L) else
+    list(fit = flights$fold != 0L, holdout = flights$fold == 0L)
+  result <- checkpoint("test", function() {
+    encoded <- encode(flights, rows$fit, chosen)
+    design <- if (model == "logistic") linear_design(encoded, rows$fit)
+    actual <- flights[[response]]
+    prediction <- predict_probability(encoded, design, chosen, actual, rows, 64L, seed + k + 1L)
+    test <- scores(actual[rows$holdout], prediction[, 1L], prediction[, 2L])
+    data.table(model = model, selected = paste(chosen, collapse = "-"), n = test$n,
+               validation_AUC = current_auc, AUC = test$AUC, Brier = test$Brier,
+               MAE = test$MAE, RMSE = sqrt(test$MSE))
+  })
+  fwrite(result, file.path(out, "test_scores.csv"))
+  print(result)
+}
+
+if (forward_mode) {
+  for (model in forward_models) run_forward(model)
+  quit(save = "no")
 }
 
 selected <- best_first()

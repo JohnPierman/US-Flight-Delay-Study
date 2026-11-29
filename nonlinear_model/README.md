@@ -48,6 +48,8 @@ Rscript nonlinear_model/nonlinear_models.R
 
 Results and checkpoints are written locally to `data/random_folds_500k/`. Run the same command to resume if interrupted.
 
+See the [forward-selection comparison](../data/README.md#forward-selection) for model-specific subsets and the `--forward` option.
+
 ## Earlier benchmark
 
 The earlier run assessed 18,000 flights using grouped weeks. Its scores use a different validation design.
