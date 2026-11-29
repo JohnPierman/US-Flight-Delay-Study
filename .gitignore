@@ -1,7 +1,8 @@
 .venv/
 __pycache__/
 .pytest_cache/
-data/
+data/*
+!data/README.md
 *.parquet
 reports/*.log
 reports/*.pid
@@ -9,3 +10,7 @@ reports/history_run_status.json
 *.egg-info/
 reports/pipeline_status.json
 reports/weather_collection_manifest_last_run.json
+previous_work/reports/*.log
+previous_work/reports/*.pid
+previous_work/reports/pipeline_status.json
+previous_work/reports/weather_collection_manifest_last_run.json
