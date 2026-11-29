@@ -50,6 +50,42 @@ Results and checkpoints are written locally to `data/random_folds_500k/`. Run th
 
 See the [forward-selection comparison](../data/README.md#forward-selection) for model-specific subsets and the `--forward` option.
 
+## Model equations
+
+Let $Y$ be signed departure delay in minutes, and let $x$ contain the flight inputs measured at the prediction cutoff. Positive $Y$ is late. All models include scheduled local departure hour and the sine and cosine of $2\pi(w-1)/(365.2425/7)$, where $w$ is ISO week. Missing numeric values are filled using fitting rows, and rare categorical levels are grouped using fitting-row counts. The [Data guide](../data/README.md#forward-selection) lists the six forest inputs and four spline inputs in the presentation.
+
+### Distribution forest
+
+Each regression tree splits on signed delay using squared error. In the final fit there are $T=64$ trees, each grown on a bootstrap sample equal to 25% of the fitting rows, with a minimum terminal leaf size of 25. Let $L_t(x)$ be the fitting flights that end up in the same leaf as $x$ in tree $t$. All fitting flights can contribute to their leaf distributions.
+
+$$
+\widehat P(Y\ge c\mid x)=\frac{1}{T}\sum_{t=1}^{T}
+\frac{\sum_{j\in L_t(x)}\mathbf{1}\{Y_j\ge c\}}{|L_t(x)|},
+\qquad
+\widehat Y(x)=\frac{1}{T}\sum_{t=1}^{T}
+\frac{\sum_{j\in L_t(x)}Y_j}{|L_t(x)|}.
+$$
+
+Replacing the tail indicator with $\mathbf{1}\{a\le Y_j<b\}$ gives the predicted mass in a delay bin $[a,b)$. The R code counts test flights visiting each leaf to compute the average bin mass without storing a distribution for every flight.
+
+### Natural splines with calibrated residuals
+
+The spline model fits delay by ordinary least squares. Let $z$ be the encoded inputs used as ordinary terms and $S$ the inputs with spline terms. The vector $B_j$ is a natural cubic spline basis with five degrees of freedom, estimated from the fitting rows. The curve is linear outside its boundary knots. Eligible numeric inputs use a linear term if the knots would coincide. Indicators, factor columns, and cyclic week terms enter as ordinary terms.
+
+$$
+\widehat m(x)=\widehat\beta_0+z^\mathsf{T}\widehat\gamma+
+\sum_{j\in S} B_j(x_j)^\mathsf{T}\widehat\beta_j.
+$$
+
+On a separate calibration fold $C$, compute $r_j=Y_j-\widehat m(X_j)$. The distribution for a new flight shifts these residuals by its fitted location. The point prediction used for delay MAE is $\widehat m(x)$.
+
+$$
+\widehat P(Y\ge c\mid x)=\frac{1}{|C|}\sum_{j\in C}
+\mathbf{1}\{r_j\ge c-\widehat m(x)\}.
+$$
+
+The figure averages each model's bin masses across the same 500,000 test flights and overlays the observed delay distribution. Both curves use the same three-minute Gaussian smoother for display. The threshold table uses the original tail probabilities. See the [presentation assets](../presentation/README.md).
+
 ## Earlier benchmark
 
 The earlier run assessed 18,000 flights using grouped weeks. Its scores use a different validation design.

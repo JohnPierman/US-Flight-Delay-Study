@@ -5,6 +5,8 @@ library(Matrix)
 setDTthreads(4)
 
 args <- commandArgs(trailingOnly = TRUE)
+presentation_mode <- identical(args, "--presentation")
+if (presentation_mode) args <- character()
 forward_models <- c("logistic", "forest", "splines")
 forward_mode <- length(args) > 0L && args[1L] == "--forward"
 if (forward_mode) {
@@ -82,7 +84,7 @@ stopifnot(!anyDuplicated(flights$flight_id), all(is.finite(flights[[response]]))
 # Fold 0 is the untouched test set. Each development flight gets one randomly
 # assigned fold, irrespective of its date, route, carrier, or delay.
 flights[, fold := c(sample(rep(seq_len(k), length.out = development_n)), rep(0L, test_n))]
-if (!forward_mode) fwrite(flights[, .(flight_id, fold)], file.path(out, "flight_folds.csv"))
+if (!forward_mode && !presentation_mode) fwrite(flights[, .(flight_id, fold)], file.path(out, "flight_folds.csv"))
 message("Sampled ", nrow(flights), " flights from ", sum(counts),
         ". Development: ", development_n, " in ", k, " random folds. Test: ", test_n, ".")
 development <- flights[fold != 0L]
@@ -236,7 +238,7 @@ best_first <- function() {
 # Forecast delay with the empirical distribution of fitting flights in each
 # terminal leaf. During evaluation, cache the mean and requested tail masses
 # for each leaf to avoid allocating a full distribution for every held-out row.
-forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs) {
+forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs, plot_breaks = NULL) {
   fitting <- as.data.frame(data[rows$fit])
   holdout <- as.data.frame(data[rows$holdout])
   y <- actual[rows$fit]
@@ -255,7 +257,11 @@ forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs)
     means[ids, ] <- totals / tabulate(node, nbins = max(ids))[ids]
     means
   })
-  rm(train_nodes)
+  if (is.null(plot_breaks)) {
+    rm(train_nodes)
+  } else {
+    test_visits <- lapply(leaf_stats, function(stats) numeric(nrow(stats)))
+  }
   result <- matrix(0, nrow = nrow(holdout), ncol = ncol(values))
   batch_size <- 25000L
   for (first in seq.int(1L, nrow(holdout), by = batch_size)) {
@@ -264,12 +270,28 @@ forest_predict <- function(data, actual, rows, leaf, trees, model_seed, cutoffs)
                      num.threads = threads)$predictions
     for (t in seq_len(trees)) {
       result[batch, ] <- result[batch, , drop = FALSE] + leaf_stats[[t]][nodes[, t] + 1L, , drop = FALSE]
+      if (!is.null(plot_breaks)) {
+        test_visits[[t]] <- test_visits[[t]] + tabulate(nodes[, t] + 1L, nbins = length(test_visits[[t]]))
+      }
     }
   }
-  result / trees
+  prediction <- result / trees
+  if (is.null(plot_breaks)) return(prediction)
+
+  # Pool the test distributions by counting test visits per leaf, then spread
+  # each leaf's mass equally over the fitting flights that reached it.
+  weights <- numeric(length(y))
+  for (t in seq_len(trees)) {
+    node <- train_nodes[, t] + 1L
+    visits <- tabulate(node, nbins = length(test_visits[[t]]))
+    weights <- weights + test_visits[[t]][node] / visits[node]
+  }
+  weights <- weights / (trees * nrow(holdout))
+  stopifnot(abs(sum(weights) - 1) < 1e-8)
+  list(prediction = prediction, mass = binned_mass(y, plot_breaks, weights))
 }
 
-spline_predict <- function(data, actual, rows, degrees, cutoffs) {
+spline_predict <- function(data, actual, rows, degrees, cutoffs, plot_breaks = NULL) {
   fit <- copy(data[rows$fit])
   fit[, actual := actual[rows$fit]]
   # Apply splines where there are enough distinct values to place knots.
@@ -308,7 +330,14 @@ spline_predict <- function(data, actual, rows, degrees, cutoffs) {
   probabilities <- vapply(cutoffs, function(cutoff) {
     1 - findInterval(cutoff - estimate, residuals, left.open = TRUE) / length(residuals)
   }, numeric(length(estimate)))
-  cbind(estimate, probabilities)
+  prediction <- cbind(estimate, probabilities)
+  if (is.null(plot_breaks)) return(prediction)
+
+  # The mean CDF across test flights gives the mixture mass in each plot bin.
+  cdf <- vapply(plot_breaks, function(edge) {
+    mean(findInterval(edge - estimate, residuals, left.open = TRUE)) / length(residuals)
+  }, numeric(1))
+  list(prediction = prediction, mass = diff(cdf))
 }
 
 # One-step screens use two folds; shortlisted additions are validated on all
@@ -424,6 +453,102 @@ run_forward <- function(model) {
 
 if (forward_mode) {
   for (model in forward_models) run_forward(model)
+  quit(save = "no")
+}
+
+binned_mass <- function(values, breaks, weights = rep(1 / length(values), length(values))) {
+  bin <- findInterval(values, breaks)
+  keep <- bin >= 1L & bin < length(breaks)
+  mass <- numeric(length(breaks) - 1L)
+  if (any(keep)) {
+    totals <- rowsum(weights[keep], bin[keep])
+    mass[as.integer(rownames(totals))] <- totals[, 1L]
+  }
+  mass
+}
+
+make_presentation <- function() {
+  cutoffs <- c(0, 5, 15, 30, 60, 120)
+  breaks <- -52:173
+  titles <- c("Forest / all 61 inputs", "Forest / six selected inputs", "Splines / four selected inputs")
+  model_ids <- c("full_forest", "selected_forest", "natural_splines")
+  forward_results <- fread("data/forward_selection_results.csv")[split == "test"]
+  chosen <- function(name) as.integer(strsplit(forward_results$candidate_ids[forward_results$model == name], "-", fixed = TRUE)[[1]])
+  selections <- list(seq_len(nrow(candidates)), chosen("forest"), chosen("splines"))
+  all_actual <- flights[[response]]
+  actual <- all_actual[flights$fold == 0L]
+  fits <- lapply(seq_along(model_ids), function(i) {
+    message("Preparing curves and threshold forecasts: ", titles[i])
+    checkpoint(paste0("presentation_v1_", model_ids[i]), function() {
+      # Match the published all-input and forward-selection final fits.
+      rows <- if (i == 2L) list(fit = flights$fold != 0L, holdout = flights$fold == 0L) else
+        split_rows(flights$fold, validation = 0L, calibration = 1L)
+      x <- encode(flights, rows$fit, sort(selections[[i]]))$x
+      if (i == 3L) {
+        spline_predict(x, all_actual, rows, degrees = 5L, cutoffs = cutoffs, plot_breaks = breaks)
+      } else {
+        forest_predict(x, all_actual, rows, leaf = 25L, trees = final_trees, model_seed = seed + k + 1L,
+                       cutoffs = cutoffs, plot_breaks = breaks)
+      }
+    })
+  })
+  results <- rbindlist(lapply(seq_along(fits), function(i) {
+    prediction <- fits[[i]]$prediction
+    stopifnot(nrow(prediction) == length(actual), all(is.finite(prediction)),
+              all(prediction[, -1] >= 0 & prediction[, -1] <= 1))
+    rbindlist(lapply(seq_along(cutoffs), function(j) {
+      delayed <- actual >= cutoffs[j]
+      p <- prediction[, j + 1L]
+      data.table(model = model_ids[i], cutoff_minutes = cutoffs[j], n_test = length(actual),
+                 n_actual_at_or_above = sum(delayed), predicted_probability = mean(p),
+                 observed_probability = mean(delayed), probability_mae = mean(abs(p - delayed)),
+                 delay_mae_minutes_actual_at_or_above = mean(abs(prediction[delayed, 1L] - actual[delayed])))
+    }))
+  }))
+  fwrite(results, "presentation/delay_thresholds.csv")
+
+  # Apply the same three-minute Gaussian smoother to one-minute masses on
+  # both curves. The display window is cropped without rescaling either curve.
+  kernel <- dnorm(-12:12, sd = 3)
+  smooth_mass <- function(mass) as.numeric(stats::filter(mass, kernel / sum(kernel), sides = 2))
+  observed <- smooth_mass(binned_mass(actual, breaks))
+  predicted <- lapply(fits, function(fit) smooth_mass(fit$mass))
+  minute <- head(breaks, -1L) + 0.5
+  visible <- minute > -35 & minute < 150
+  top <- max(unlist(c(list(observed[visible]), lapply(predicted, function(y) y[visible])))) * 100
+  colors <- c("#146C94", "#16776B", "#A35226")
+  ink <- "#172C43"
+  png("presentation/delay_distributions.png", width = 1920, height = 840, res = 150, bg = "white")
+  par(mfrow = c(1, 3), oma = c(2.2, 1.4, 4, 0.8), mar = c(4, 4.2, 3, 0.7),
+      family = "sans", col.axis = ink, col.lab = ink, fg = ink)
+  for (i in seq_along(fits)) {
+    x <- minute[visible]
+    y <- 100 * predicted[[i]][visible]
+    plot(x, y, type = "n", xlim = c(-35, 150), ylim = c(0, top * 1.10), axes = FALSE,
+         xlab = "Departure delay (minutes)", ylab = if (i == 1L) "Density (% per minute)" else "")
+    horizontal <- pretty(c(0, top))
+    abline(h = horizontal, col = "#DFE7ED", lwd = 1)
+    abline(v = 0, col = "#98A6B3", lwd = 1)
+    polygon(c(x[1L], x, tail(x, 1L)), c(0, y, 0),
+            col = adjustcolor(colors[i], alpha.f = 0.22), border = NA)
+    lines(x, y, col = colors[i], lwd = 2.6)
+    lines(x, 100 * observed[visible], col = ink, lty = 2, lwd = 2.2)
+    axis(1, at = c(-30, 0, 30, 60, 90, 120, 150), cex.axis = 0.9, col.ticks = "#98A6B3")
+    axis(2, at = horizontal, las = 1, cex.axis = 0.9, col.ticks = "#98A6B3")
+    title(titles[i], cex.main = 1.02, col.main = ink)
+    legend("topright", c("Predicted", "Observed"), col = c(colors[i], ink), lty = c(1, 2),
+           lwd = c(2.6, 2.2), bty = "n", text.col = ink, cex = 0.86)
+  }
+  mtext("Predicted and observed departure delays", side = 3, line = 1.55, outer = TRUE,
+        font = 2, cex = 1.5, col = ink)
+  mtext("500,000 held-out flights | Smoothed one-minute bins | Negative values indicate early departures",
+        side = 3, line = 0.35, outer = TRUE, cex = 0.95, col = ink)
+  invisible(dev.off())
+  message("Wrote presentation/delay_distributions.png and presentation/delay_thresholds.csv")
+}
+
+if (presentation_mode) {
+  make_presentation()
   quit(save = "no")
 }
 
