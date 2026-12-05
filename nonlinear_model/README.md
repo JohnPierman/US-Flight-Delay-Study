@@ -2,7 +2,26 @@
 
 The models predict the distribution of signed departure delay in minutes using information intended to be available one hour before departure. Negative values mean early departures. For any cutoff X, the distribution provides the probability of departure at least X minutes late.
 
-## Results on 500,000 test flights
+The [2×2 seasonality comparison](results/seasonality/README.md) crosses the four-input forest and Jared-style linear LASSO with ISO-week fixed effects and annual sine/cosine controls on identical held-out flights.
+
+## Matched five-fold comparison
+
+The [grouped results](results/grouped/model_comparison.csv) use the same 18,000 flights and five outer folds as the [best-first linear evaluation](../linear_model/best_first_results/README.md). Each Monday–Sunday week belongs entirely to one fold. The sample has 500 flights per month across 2023–2025. This is a retrospective comparison across years. Jared's original binary LASSO evaluation, with 2025 held out, is a separate historical result.
+
+For each outer fold, the models share three fitting folds, a fourth fold reserved for residual calibration, and the same held-out flights. The forest estimates probabilities directly from leaf distributions. The spline and linear models use the calibration fold. The nonlinear models retain additive scheduled local hour and ISO week fixed effects, fitted on the training rows. The linear model retains its sine and cosine week terms and its training-only subset search.
+
+The four-input forest is our main nonlinear specification. The grouped run refits the two forest specifications and the spline specification from the earlier study. That earlier study informed the input choices, so this comparison evaluates the specified models under weekly holdouts and does not independently validate their selection procedure. The [fold scores](results/grouped/fold_scores.csv) show each held-out week group's metrics, and the [threshold table](results/grouped/delay_thresholds.csv) pools the nonlinear forecasts across all held-out flights. AUC is averaged across folds using the number of positive–negative pairs as weights.
+
+| Model | 15-min AUC | 15-min Brier | MAE (min) | RMSE (min) |
+| --- | ---: | ---: | ---: | ---: |
+| Four-input forest | 0.7626 | 0.14581 | 21.88 | 49.82 |
+| 61-input forest | 0.7535 | 0.14868 | 21.99 | 50.17 |
+| Four-input natural splines | 0.7608 | 0.17511 | 22.78 | 50.27 |
+| Best-first linear | 0.7723 | 0.16179 | 21.67 | 50.20 |
+
+From the repository root, run `Rscript nonlinear_model/nonlinear_models.R --grouped` with the rebuilt Parquet partitions available. The script matches flight IDs, folds, dates, and observed delays to the existing linear evaluation and checks its recomputed linear metrics against the saved results.
+
+## Historical random-holdout results on 500,000 test flights
 
 | Model | Candidate inputs | AUC at 15 min | Brier at 15 min | Overall MAE | Overall RMSE |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -62,7 +81,7 @@ $$
 
 Numeric missing values and categorical grouping are learned from fitting flights. The models use the existing leaf size and spline degrees of freedom; those settings were not newly tuned for this fixed-effects comparison.
 
-## Presentation results
+## Historical random-holdout figures and threshold results
 
 ![Predicted and observed departure delay distributions](results/delay_distributions.png)
 
@@ -105,7 +124,7 @@ For each cutoff, predicted is the average forecast probability, observed is the 
 
 The [threshold CSV](results/delay_thresholds.csv) contains unrounded values and observed counts.
 
-## Reproduce
+## Reproduce the historical random-holdout results
 
 Install the R packages `arrow`, `data.table`, `Matrix`, `ranger`, and `tidyselect`, then follow the [data rebuild guide](../data_prep/README.md). From the repository root run:
 

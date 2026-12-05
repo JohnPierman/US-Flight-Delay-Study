@@ -8,4 +8,6 @@ An [exhaustive nested cross-validation search](subset_results/README.md) compare
 
 The newer [61-variable budgeted best-first analysis](best_first_results/README.md) includes cutoff-aware previous-delay candidates and compares its selected linear models with a separate all-input forest on held-out weeks. Its fold models are evaluation fits, not one saved deployment model.
 
+The [matched nonlinear comparison](../nonlinear_model/README.md#matched-five-fold-comparison) reuses this linear evaluation's exact held-out weeks and flights to assess the four-input forest with fixed effects and its nonlinear benchmarks.
+
 Jared's files are in [jared](jared/README.md). They offer a useful starting point for predictors and airport indicators, but his response and validation setup differ from the agreed final comparison.

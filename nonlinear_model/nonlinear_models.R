@@ -6,7 +6,9 @@ setDTthreads(4)
 
 args <- commandArgs(trailingOnly = TRUE)
 presentation_mode <- identical(args, "--presentation")
-if (presentation_mode) args <- character()
+grouped_mode <- identical(args, "--grouped")
+seasonality_mode <- identical(args, "--seasonality")
+if (presentation_mode || grouped_mode || seasonality_mode) args <- character()
 forward_models <- c("logistic", "forest", "splines")
 fixed_effects <- length(args) > 0L && args[1L] == "--fixed-forward"
 forward_mode <- length(args) > 0L && args[1L] %in% c("--forward", "--fixed-forward")
@@ -28,9 +30,7 @@ k <- run_sizes[3]
 budget <- run_sizes[4]
 out <- if (length(args)) args[5] else "data/random_folds_500k"
 stopifnot(k >= 3L, development_n >= 50L * k, test_n >= 50L, budget >= 62L)
-dir.create(out, recursive = TRUE, showWarnings = FALSE)
 checkpoints <- file.path(out, "checkpoints")
-dir.create(checkpoints, showWarnings = FALSE)
 checkpoint <- function(name, calculate, compress = TRUE) {
   path <- file.path(checkpoints, paste0(name, ".rds"))
   if (file.exists(path)) return(readRDS(path))
@@ -56,39 +56,42 @@ variable_names <- paste0("v", candidates$id)
 
 # Draw global row numbers across the full dataset. Partition boundaries are only
 # used to locate rows in the files, so months are sampled in proportion to size.
-paths <- sort(list.files("data/model_61/monthly", "[.]parquet$", full.names = TRUE))
-if (length(paths) != 36L) stop("Rebuild the 36 monthly files first. See data_prep/README.md.")
-run_config <- list(sizes = run_sizes, seed = seed, paths = paths,
-                   size = file.info(paths)$size, mtime = file.info(paths)$mtime,
-                   inventory = tools::md5sum("linear_model/candidate_variables.csv"))
-if (!identical(checkpoint("config", function() run_config), run_config)) {
-  stop("Inputs or run settings changed. Choose a fresh output directory.")
-}
-counts <- vapply(paths, function(path) arrow::ParquetFileReader$create(path)$num_rows, numeric(1))
-offsets <- c(0, cumsum(counts))
-set.seed(seed)
-row_ids <- sample.int(sum(counts), development_n + test_n)
-partitions <- findInterval(row_ids - 1L, offsets)
-columns <- c("flight_id", response, controls$variable, candidates$variable)
-flights <- checkpoint("sample", function() rbindlist(lapply(seq_along(paths), function(i) {
-  positions <- which(partitions == i)
-  if (!length(positions)) return(NULL)
-  month <- as.data.table(arrow::read_parquet(paths[i], col_select = tidyselect::all_of(columns)))
-  stopifnot(nrow(month) == counts[i])
-  month[row_ids[positions] - offsets[i]][, draw_position := positions]
-})), compress = FALSE)
-setorder(flights, draw_position)
-setnames(flights, c(controls$variable, candidates$variable), c("departure_minutes", "iso_week", variable_names))
-stopifnot(!anyDuplicated(flights$flight_id), all(is.finite(flights[[response]])),
-          all(is.finite(flights$departure_minutes)), all(is.finite(flights$iso_week)))
+if (!grouped_mode && !seasonality_mode) {
+  dir.create(checkpoints, recursive = TRUE, showWarnings = FALSE)
+  paths <- sort(list.files("data/model_61/monthly", "[.]parquet$", full.names = TRUE))
+  if (length(paths) != 36L) stop("Rebuild the 36 monthly files first. See data_prep/README.md.")
+  run_config <- list(sizes = run_sizes, seed = seed, paths = paths,
+                     size = file.info(paths)$size, mtime = file.info(paths)$mtime,
+                     inventory = tools::md5sum("linear_model/candidate_variables.csv"))
+  if (!identical(checkpoint("config", function() run_config), run_config)) {
+    stop("Inputs or run settings changed. Choose a fresh output directory.")
+  }
+  counts <- vapply(paths, function(path) arrow::ParquetFileReader$create(path)$num_rows, numeric(1))
+  offsets <- c(0, cumsum(counts))
+  set.seed(seed)
+  row_ids <- sample.int(sum(counts), development_n + test_n)
+  partitions <- findInterval(row_ids - 1L, offsets)
+  columns <- c("flight_id", response, controls$variable, candidates$variable)
+  flights <- checkpoint("sample", function() rbindlist(lapply(seq_along(paths), function(i) {
+    positions <- which(partitions == i)
+    if (!length(positions)) return(NULL)
+    month <- as.data.table(arrow::read_parquet(paths[i], col_select = tidyselect::all_of(columns)))
+    stopifnot(nrow(month) == counts[i])
+    month[row_ids[positions] - offsets[i]][, draw_position := positions]
+  })), compress = FALSE)
+  setorder(flights, draw_position)
+  setnames(flights, c(controls$variable, candidates$variable), c("departure_minutes", "iso_week", variable_names))
+  stopifnot(!anyDuplicated(flights$flight_id), all(is.finite(flights[[response]])),
+            all(is.finite(flights$departure_minutes)), all(is.finite(flights$iso_week)))
 
-# Fold 0 is the untouched test set. Each development flight gets one randomly
-# assigned fold, irrespective of its date, route, carrier, or delay.
-flights[, fold := c(sample(rep(seq_len(k), length.out = development_n)), rep(0L, test_n))]
-if (!forward_mode && !presentation_mode) fwrite(flights[, .(flight_id, fold)], file.path(out, "flight_folds.csv"))
-message("Sampled ", nrow(flights), " flights from ", sum(counts),
-        ". Development: ", development_n, " in ", k, " random folds. Test: ", test_n, ".")
-development <- flights[fold != 0L]
+  # Fold 0 is the untouched test set. Each development flight gets one randomly
+  # assigned fold, irrespective of its date, route, carrier, or delay.
+  flights[, fold := c(sample(rep(seq_len(k), length.out = development_n)), rep(0L, test_n))]
+  if (!forward_mode && !presentation_mode) fwrite(flights[, .(flight_id, fold)], file.path(out, "flight_folds.csv"))
+  message("Sampled ", nrow(flights), " flights from ", sum(counts),
+          ". Development: ", development_n, " in ", k, " random folds. Test: ", test_n, ".")
+  development <- flights[fold != 0L]
+}
 
 # Fit preprocessing on fitting rows only. Control variables are always present.
 # For the linear search, categorical dummy columns are added as a single group.
@@ -618,6 +621,17 @@ make_presentation <- function() {
         side = 3, line = 0.35, outer = TRUE, cex = 0.95, col = ink)
   invisible(dev.off())
   message("Wrote nonlinear_model/results/delay_distributions.png and nonlinear_model/results/delay_thresholds.csv")
+}
+
+if (grouped_mode || seasonality_mode) {
+  source("nonlinear_model/grouped_comparison.R")
+  if (seasonality_mode) {
+    source("nonlinear_model/seasonality_comparison.R")
+    run_seasonality_comparison()
+  } else {
+    run_grouped_comparison()
+  }
+  quit(save = "no")
 }
 
 if (presentation_mode) {

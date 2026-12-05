@@ -1,0 +1,5 @@
+model,seasonality,n,AUC,Brier
+jared_style_lasso,fixed_effects,18000,0.657461413733712,0.156208484460354
+four_input_forest,fixed_effects,18000,0.762574704787305,0.145807861757417
+jared_style_lasso,sin_cos,18000,0.66563805943548,0.155562378241071
+four_input_forest,sin_cos,18000,0.78103686438225,0.135214691390462
