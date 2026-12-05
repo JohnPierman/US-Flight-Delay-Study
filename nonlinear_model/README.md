@@ -21,6 +21,8 @@ The four-input forest is our main nonlinear specification. The grouped run refit
 
 From the repository root, run `Rscript nonlinear_model/nonlinear_models.R --grouped` with the rebuilt Parquet partitions available. The script matches flight IDs, folds, dates, and observed delays to the existing linear evaluation and checks its recomputed linear metrics against the saved results.
 
+Run `Rscript nonlinear_model/nonlinear_models.R --threshold-curve` to regenerate the [first-slide curve](results/grouped/threshold_curve.csv). It uses the same fixed-effects four-input forest and held-out flights. The script evaluates the forest probabilities on a dense cutoff grid, includes anchors at 0.5-percentage-point intervals on both lines, and connects the observed whole-minute rates by linear interpolation. At the six comparison cutoffs, both lines agree with the threshold table.
+
 ## Historical random-holdout results on 500,000 test flights
 
 | Model | Candidate inputs | AUC at 15 min | Brier at 15 min | Overall MAE | Overall RMSE |

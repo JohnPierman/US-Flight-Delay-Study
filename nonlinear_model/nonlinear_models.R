@@ -8,7 +8,8 @@ args <- commandArgs(trailingOnly = TRUE)
 presentation_mode <- identical(args, "--presentation")
 grouped_mode <- identical(args, "--grouped")
 seasonality_mode <- identical(args, "--seasonality")
-if (presentation_mode || grouped_mode || seasonality_mode) args <- character()
+curve_mode <- identical(args, "--threshold-curve")
+if (presentation_mode || grouped_mode || seasonality_mode || curve_mode) args <- character()
 forward_models <- c("logistic", "forest", "splines")
 fixed_effects <- length(args) > 0L && args[1L] == "--fixed-forward"
 forward_mode <- length(args) > 0L && args[1L] %in% c("--forward", "--fixed-forward")
@@ -56,7 +57,7 @@ variable_names <- paste0("v", candidates$id)
 
 # Draw global row numbers across the full dataset. Partition boundaries are only
 # used to locate rows in the files, so months are sampled in proportion to size.
-if (!grouped_mode && !seasonality_mode) {
+if (!grouped_mode && !seasonality_mode && !curve_mode) {
   dir.create(checkpoints, recursive = TRUE, showWarnings = FALSE)
   paths <- sort(list.files("data/model_61/monthly", "[.]parquet$", full.names = TRUE))
   if (length(paths) != 36L) stop("Rebuild the 36 monthly files first. See data_prep/README.md.")
@@ -623,11 +624,14 @@ make_presentation <- function() {
   message("Wrote nonlinear_model/results/delay_distributions.png and nonlinear_model/results/delay_thresholds.csv")
 }
 
-if (grouped_mode || seasonality_mode) {
+if (grouped_mode || seasonality_mode || curve_mode) {
   source("nonlinear_model/grouped_comparison.R")
   if (seasonality_mode) {
     source("nonlinear_model/seasonality_comparison.R")
     run_seasonality_comparison()
+  } else if (curve_mode) {
+    source("nonlinear_model/threshold_curve.R")
+    run_threshold_curve()
   } else {
     run_grouped_comparison()
   }
