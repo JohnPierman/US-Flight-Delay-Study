@@ -23,6 +23,10 @@ The nonlinear comparison includes a forest with all 61 candidate inputs, a fores
 
 For a threshold X, calculate P(delay ≥ X) from the predicted distribution. The forest gives discrete probability mass on observed delay values; a smoothed density can be drawn for presentation, but threshold probabilities should use the underlying distribution. The linear model requires a separately calibrated residual distribution; a fitted mean alone is not a probability density.
 
+## Full-dataset diagnostics
+
+The [departure-delay dashboard](presentation/diagnostics/README.md) recreates three figures from the original investigation in R using all 20,420,136 eligible flights from 2023–2025. View the [delay histogram](presentation/diagnostics/delay_distribution.png), [monthly mean delay](presentation/diagnostics/seasonality.png), and [mean delay by scheduled local hour](presentation/diagnostics/time_of_day.png).
+
 ## Earlier work
 
 [Previous work](previous_work/README.md) preserves the data-building pipeline, exploratory analyses, diagnostics, tests, and their original descriptions. They have not been deleted, but are not the final model. [docs](docs/index.html) retains the existing public explorer and its assets; it shows historical exploratory models, not the final comparison. Existing local data remain in `data/` and are not included in the GitHub download, apart from Jared's separate sample in `linear_model/jared/`.
